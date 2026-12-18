@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from win_opt_agent.collectors.disk_scanner import (
+    scan_large_downloads,
+    scan_reclaimable_buckets,
+)
 from win_opt_agent.collectors.runner import PowerShellRunner, SubprocessPowerShellRunner
 from win_opt_agent.models import (
     AppTelemetry,
@@ -34,13 +38,28 @@ def _normalize_dict_lists(data: dict[str, Any], list_keys: tuple[str, ...]) -> d
 
 
 class WindowsTelemetryCollector:
-    """Runs read-only PowerShell probes and returns a strongly typed SystemSnapshot."""
+    """Runs read-only PowerShell probes and pure-Python scanners to build a SystemSnapshot."""
 
-    def __init__(self, runner: PowerShellRunner | None = None) -> None:
+    def __init__(
+        self,
+        runner: PowerShellRunner | None = None,
+        *,
+        enable_local_disk_scan: bool | None = None,
+    ) -> None:
         self.runner = runner or SubprocessPowerShellRunner()
+        # Automatically enable pure-Python Windows cache/Downloads scanning when using real subprocess runner
+        self.enable_local_disk_scan = (
+            enable_local_disk_scan
+            if enable_local_disk_scan is not None
+            else isinstance(self.runner, SubprocessPowerShellRunner)
+        )
 
     def _run_probe(self, script: str, warnings: list[str], timeout: int = 120) -> dict[str, Any]:
-        result = self.runner.run_script(script, timeout_seconds=timeout)
+        try:
+            result = self.runner.run_script(script, timeout_seconds=timeout)
+        except OSError as exc:
+            warnings.append(f"Probe '{script}' could not run: {exc}")
+            return {}
         if result.exit_code != 0 and not result.stdout.strip():
             warnings.append(f"Probe '{script}' failed (exit {result.exit_code}): {result.stderr.strip()}")
             return {}
@@ -67,10 +86,21 @@ class WindowsTelemetryCollector:
 
     def collect_disk(self, warnings: list[str]) -> DiskTelemetry:
         raw = self._run_probe("probes/get_disk.ps1", warnings, timeout=180)
-        if not raw:
-            return DiskTelemetry()
-        norm = _normalize_dict_lists(raw, ("volumes", "reclaimable_buckets", "large_files"))
-        return DiskTelemetry.model_validate(norm)
+        if raw:
+            norm = _normalize_dict_lists(raw, ("volumes", "reclaimable_buckets", "large_files"))
+            disk = DiskTelemetry.model_validate(norm)
+        else:
+            disk = DiskTelemetry()
+
+        if self.enable_local_disk_scan:
+            existing_ids = {b.target_id for b in disk.reclaimable_buckets}
+            for bucket in scan_reclaimable_buckets():
+                if bucket.target_id not in existing_ids:
+                    disk.reclaimable_buckets.append(bucket)
+            if not disk.large_files:
+                disk.large_files = scan_large_downloads()
+
+        return disk
 
     def collect_drivers(self, warnings: list[str]) -> DriverTelemetry:
         raw = self._run_probe("probes/get_drivers.ps1", warnings, timeout=180)

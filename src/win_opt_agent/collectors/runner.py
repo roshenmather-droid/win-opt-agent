@@ -89,7 +89,17 @@ class SubprocessPowerShellRunner:
         params: dict[str, Any] | None = None,
         timeout_seconds: int = 120,
     ) -> CommandOutput:
-        cmd = self.build_args(relative_script_path, params)
+        try:
+            cmd = self.build_args(relative_script_path, params)
+        except FileNotFoundError as exc:
+            return CommandOutput(
+                exit_code=2,
+                stdout="",
+                stderr=(
+                    f"{exc} — This file may have been quarantined by Windows Security/antivirus "
+                    "or skipped during ZIP extraction."
+                ),
+            )
         try:
             completed = subprocess.run(
                 cmd,

@@ -58,3 +58,18 @@ def test_no_powershell7_only_operators_or_invoke_expression():
             f"Disallowed Invoke-Expression found in {ps_file.name}"
         )
         assert code.count("{") == code.count("}"), f"Unbalanced braces in {ps_file.name}"
+
+
+def test_no_antivirus_triggering_browser_paths_in_powershell():
+    """Browser cache paths stay in pure Python so unsigned .ps1 files do not trigger AV infostealer heuristics."""
+    forbidden_fragments = (
+        "chrome\\user data",
+        "edge\\user data",
+        "firefox\\profiles",
+    )
+    for ps_file in _all_ps1_files():
+        lowered = ps_file.read_text(encoding="utf-8").lower()
+        for frag in forbidden_fragments:
+            assert frag not in lowered, (
+                f"AV-sensitive browser path '{frag}' found in {ps_file.name}; keep browser cache scanning in Python."
+            )

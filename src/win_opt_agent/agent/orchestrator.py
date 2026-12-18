@@ -85,6 +85,14 @@ class OptimizationOrchestrator:
                 border_style="green",
             )
         )
+        if snapshot.probe_warnings:
+            self.console.print(
+                Panel(
+                    "\n".join(f"- {w}" for w in snapshot.probe_warnings),
+                    title=f"Probe Warnings ({len(snapshot.probe_warnings)})",
+                    border_style="yellow",
+                )
+            )
 
         if open_report:
             webbrowser.open(report_path.resolve().as_uri())

@@ -383,6 +383,17 @@ class DeterministicAnalyzer:
             risk = RiskLevel.LOW
             if bucket.target_id in {"recycle_bin", "windows_update_cache"}:
                 risk = RiskLevel.MEDIUM if bucket.target_id == "recycle_bin" else RiskLevel.LOW
+            is_python_target = bucket.target_id not in {
+                "windows_update_cache",
+                "delivery_optimization",
+                "recycle_bin",
+                "winsxs_safe",
+            }
+            cmd_preview = (
+                f"python:clean_disk_target('{bucket.target_id}') # {bucket.path}"
+                if is_python_target
+                else f"clean_disk_target.ps1 -TargetId '{bucket.target_id}'"
+            )
             proposals.append(
                 ActionProposal(
                     id=f"disk_clean_{bucket.target_id}",
@@ -399,7 +410,7 @@ class DeterministicAnalyzer:
                     impact_summary=f"~{bucket.size_mb / 1024:.2f} GB freed" if bucket.size_mb >= 1024 else f"~{bucket.size_mb:.0f} MB freed",
                     requires_admin=bucket.requires_admin,
                     parameters={"target_id": bucket.target_id},
-                    command_preview=f"clean_disk_target.ps1 -TargetId '{bucket.target_id}'",
+                    command_preview=cmd_preview,
                     rollback_preview="Non-destructive cache cleanup; applications regenerate caches automatically.",
                 )
             )

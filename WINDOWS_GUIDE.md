@@ -161,3 +161,6 @@ It will **show you every rollback command first** and ask `Execute this rollback
   Run: `.\run.ps1 -UI cli` (or `.\run.ps1 -UI cli -Admin`).
 - **Want to run 100% offline even with a `.env` file present?**
   Run: `.\run.ps1 -NoGemini`.
+- **"PowerShell script not found" warning in the report**:
+  If Windows Security or a third-party antivirus quarantined a `.ps1` file during ZIP extraction, check **Windows Security → Virus & threat protection → Protection history**, restore the file (or re-download the latest ZIP from GitHub), and re-run `Start-Optimizer.bat`.
+

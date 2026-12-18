@@ -472,6 +472,7 @@ def render_report_html(
   </header>
 
   <div id="delta-container" class="hidden"></div>
+  <div id="warnings-container" class="hidden"></div>
   <section class="kpi-grid" id="kpi-grid"></section>
   <section class="insights-card" id="insights-card"></section>
 
@@ -573,6 +574,20 @@ def render_report_html(
   document.getElementById("score-label").textContent =
     score >= 80 ? "Healthy System" : (score >= 60 ? "Needs Tuning" : "Attention Recommended");
   document.getElementById("session-meta").textContent = `Session ${{analysis.session_id}}`;
+
+  // Probe warnings banner (e.g., non-admin limits or missing/quarantined script)
+  if ((snap.probe_warnings || []).length) {{
+    const wEl = document.getElementById("warnings-container");
+    wEl.classList.remove("hidden");
+    wEl.innerHTML = `
+      <div class="review-item" style="border-color:var(--amber);background:var(--amber-bg);margin-bottom:18px;">
+        <strong>Diagnostic Probe Notice (${{snap.probe_warnings.length}}):</strong>
+        <ul style="margin:6px 0 0 0;padding-left:18px;font-size:0.86rem;">
+          ${{snap.probe_warnings.map(w => `<li>${{esc(w)}}</li>`).join("")}}
+        </ul>
+      </div>
+    `;
+  }}
 
   // KPIs
   const primaryVol = (snap.disk.volumes || [])[0];
