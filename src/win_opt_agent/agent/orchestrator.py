@@ -67,7 +67,7 @@ class OptimizationOrchestrator:
         snapshot = self.collector.collect_all(progress_cb=on_probe)
 
         self.console.print("[bold cyan]Phase 2/2: Analyzing findings (Offline Rules + Gemini)...[/bold cyan]")
-        analysis = self.analyzer.analyze(snapshot)
+        analysis = self.analyzer.analyze(snapshot, sessions_root=self.sessions_root)
         analysis = self.gemini.enrich(analysis, enabled=use_gemini)
 
         session_dir = self.sessions_root / analysis.session_id

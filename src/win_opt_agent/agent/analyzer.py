@@ -10,7 +10,9 @@ Produces:
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
+from pathlib import Path
 
 from win_opt_agent.models import (
     ActionProposal,
@@ -127,18 +129,68 @@ VENDOR_DRIVER_PORTALS: dict[str, tuple[str, str]] = {
 }
 
 
+def load_recent_volume_optimizations(
+    sessions_root: Path | None,
+    *,
+    now: datetime | None = None,
+) -> dict[str, int]:
+    """Scan prior sessions/*/audit.jsonl and return {drive_letter: days_since_last_optimized}."""
+    if sessions_root is None or not sessions_root.is_dir():
+        return {}
+    ref_now = now or datetime.now(timezone.utc)
+    recent: dict[str, int] = {}
+    for audit_file in sessions_root.glob("*/audit.jsonl"):
+        try:
+            for line in audit_file.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                rec = json.loads(line)
+                if rec.get("action_type") != ActionType.OPTIMIZE_VOLUME.value:
+                    continue
+                if rec.get("status") != "SUCCESS":
+                    continue
+                pid = str(rec.get("proposal_id", ""))
+                # Matches disk_trim_C or disk_defrag_C
+                parts = pid.rsplit("_", 1)
+                if len(parts) != 2 or len(parts[1]) != 1:
+                    continue
+                drive = parts[1].upper()
+                ts_raw = str(rec.get("finished_at") or rec.get("started_at") or "")
+                if not ts_raw:
+                    continue
+                dt = datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                days = max(0, (ref_now - dt).days)
+                if drive not in recent or days < recent[drive]:
+                    recent[drive] = days
+        except Exception:
+            continue
+    return recent
+
+
 class DeterministicAnalyzer:
     """Evaluates a SystemSnapshot offline and outputs findings, safe proposals, and aggressive advisories."""
 
-    def analyze(self, snapshot: SystemSnapshot, session_id: str | None = None) -> AnalysisResult:
+    def analyze(
+        self,
+        snapshot: SystemSnapshot,
+        session_id: str | None = None,
+        *,
+        sessions_root: Path | None = None,
+    ) -> AnalysisResult:
         sid = session_id or datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
         findings: list[Finding] = []
         raw_proposals: list[ActionProposal] = []
         advisories: list[ActionProposal] = []
         score = 100
 
+        recent_vol_opts = load_recent_volume_optimizations(sessions_root)
+
         score -= self._analyze_memory(snapshot, findings, raw_proposals)
-        score -= self._analyze_disk(snapshot, findings, raw_proposals)
+        score -= self._analyze_disk(
+            snapshot, findings, raw_proposals, recent_volume_opts=recent_vol_opts
+        )
         score -= self._analyze_drivers(snapshot, findings, raw_proposals)
         score -= self._analyze_processes_services(snapshot, findings, raw_proposals)
         score -= self._analyze_apps(snapshot, findings, raw_proposals)
@@ -295,9 +347,12 @@ class DeterministicAnalyzer:
         snapshot: SystemSnapshot,
         findings: list[Finding],
         proposals: list[ActionProposal],
+        *,
+        recent_volume_opts: dict[str, int] | None = None,
     ) -> int:
         penalty = 0
         disk = snapshot.disk
+        recent_map = recent_volume_opts or {}
 
         for vol in disk.volumes:
             if vol.health_status and vol.health_status.lower() != "healthy":
@@ -338,6 +393,15 @@ class DeterministicAnalyzer:
                 )
 
             # Volume optimization (TRIM for SSD/NVMe, Defrag for HDD)
+            # Skip if already optimized within the last 7 days (Windows Event Log or prior session history)
+            days_candidates = [
+                d for d in (vol.last_optimized_days, recent_map.get(vol.drive_letter.upper()))
+                if d is not None
+            ]
+            days_since_opt = min(days_candidates) if days_candidates else None
+            if days_since_opt is not None and days_since_opt < 7:
+                continue
+
             media = vol.media_type.upper()
             if media in {"SSD", "NVME"}:
                 proposals.append(
@@ -347,12 +411,12 @@ class DeterministicAnalyzer:
                         action_type=ActionType.OPTIMIZE_VOLUME,
                         title=f"Run SSD TRIM optimization on drive {vol.drive_letter}:",
                         description=f"Sends TRIM hints to your {vol.media_type} drive so unused blocks stay fast for future writes.",
-                        rationale="Safe maintenance operation that improves SSD write consistency without touching user files.",
+                        rationale="Safe maintenance operation (recommended roughly weekly) that improves SSD write consistency without touching user files.",
                         risk_level=RiskLevel.LOW,
                         impact_summary="Improves SSD write performance & longevity",
                         requires_admin=True,
                         parameters={"drive_letter": vol.drive_letter, "operation": "ReTrim"},
-                        command_preview=f"optimize_volume.ps1 -DriveLetter '{vol.drive_letter}' -Operation ReTrim",
+                        command_preview=f"defrag.exe {vol.drive_letter}: /L",
                         rollback_preview="Non-destructive SSD maintenance; no rollback required.",
                     )
                 )
@@ -369,7 +433,7 @@ class DeterministicAnalyzer:
                         impact_summary="Faster file access on HDD",
                         requires_admin=True,
                         parameters={"drive_letter": vol.drive_letter, "operation": "Defrag"},
-                        command_preview=f"optimize_volume.ps1 -DriveLetter '{vol.drive_letter}' -Operation Defrag",
+                        command_preview=f"defrag.exe {vol.drive_letter}: /O",
                         rollback_preview="Non-destructive filesystem maintenance; no rollback required.",
                     )
                 )

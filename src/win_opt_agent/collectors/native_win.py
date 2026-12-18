@@ -307,9 +307,55 @@ def _detect_primary_media_type() -> str:
     return "SSD"  # Safe modern Windows default
 
 
+def _parse_defrag_event_log(text: str, *, now: datetime | None = None) -> dict[str, int]:
+    """Parse wevtutil Event ID 258 text output into {drive_letter: days_since_last_optimized}."""
+    ref_now = now or datetime.now(timezone.utc)
+    result: dict[str, int] = {}
+    blocks = re.split(r"(?m)^Event\[\d+\]:", text)
+    for block in blocks:
+        if not block.strip():
+            continue
+        date_m = re.search(r"Date:\s*(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})", block)
+        # Matches "(C:)" or "Windows (C:)" or "volume C:" in Event ID 258 description
+        drv_m = re.search(r"\(([A-Z]):\)|\b([A-Z]):\\", block)
+        if not date_m or not drv_m:
+            continue
+        drive = (drv_m.group(1) or drv_m.group(2)).upper()
+        try:
+            dt = datetime.strptime(date_m.group(1), "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+            days = max(0, (ref_now - dt).days)
+            if drive not in result or days < result[drive]:
+                result[drive] = days
+        except ValueError:
+            continue
+    return result
+
+
+def _query_last_optimized_days_win() -> dict[str, int]:
+    """Read Windows Optimize Drives Event Log (Event ID 258) via official wevtutil.exe."""
+    if sys.platform != "win32":
+        return {}
+    code, out, _ = _run_native_cmd(
+        [
+            "wevtutil.exe",
+            "qe",
+            "Microsoft-Windows-Defrag/Operational",
+            "/q:*[System[(EventID=258)]]",
+            "/c:20",
+            "/rd:true",
+            "/f:text",
+        ],
+        timeout=20,
+    )
+    if code == 0 and out.strip():
+        return _parse_defrag_event_log(out)
+    return {}
+
+
 def collect_disk_native(warnings: list[str]) -> DiskTelemetry:
     volumes: list[VolumeInfo] = []
     media_type = _detect_primary_media_type()
+    last_opt_map = _query_last_optimized_days_win()
 
     for part in psutil.disk_partitions(all=False):
         if sys.platform == "win32" and "fixed" not in part.opts.lower():
@@ -324,15 +370,17 @@ def collect_disk_native(warnings: list[str]) -> DiskTelemetry:
         size_gb = round(usage.total / (1024**3), 2)
         free_gb = round(usage.free / (1024**3), 2)
         free_pct = round((usage.free / usage.total) * 100, 1) if usage.total > 0 else 0.0
+        drive_key = drive or "C"
         volumes.append(
             VolumeInfo(
-                drive_letter=drive or "C",
+                drive_letter=drive_key,
                 file_system=part.fstype or "NTFS",
                 size_gb=size_gb,
                 free_gb=free_gb,
                 free_percent=free_pct,
                 media_type=media_type,
                 health_status="Healthy",
+                last_optimized_days=last_opt_map.get(drive_key),
             )
         )
 

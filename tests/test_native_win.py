@@ -86,3 +86,74 @@ def test_cli_loads_dotenv_from_cwd(tmp_path: Path, monkeypatch):
     _load_dotenv_if_present()
     assert os.environ.get("GEMINI_API_KEY") == "test_key_123"
     assert os.environ.get("GEMINI_MODEL") == "gemini-2.5-flash"
+
+
+def test_parse_defrag_event_log_extracts_drive_days():
+    from datetime import datetime, timezone
+
+    sample = """
+Event[0]:
+  Log Name: Microsoft-Windows-Defrag/Operational
+  Date: 2026-12-17T10:15:00.0000000Z
+  Event ID: 258
+  Description:
+The storage optimizer successfully completed retrim on Windows (C:)
+
+Event[1]:
+  Log Name: Microsoft-Windows-Defrag/Operational
+  Date: 2026-12-01T08:00:00.0000000Z
+  Event ID: 258
+  Description:
+The storage optimizer successfully completed retrim on Data (E:)
+"""
+    now = datetime(2026, 12, 18, 12, 0, 0, tzinfo=timezone.utc)
+    parsed = native_win._parse_defrag_event_log(sample, now=now)
+    assert parsed["C"] == 1
+    assert parsed["E"] == 17
+
+
+def test_analyzer_suppresses_trim_when_recently_optimized(mock_runner, tmp_path: Path):
+    import json
+    from datetime import datetime, timedelta, timezone
+
+    from win_opt_agent.agent.analyzer import DeterministicAnalyzer
+    from win_opt_agent.collectors.telemetry import WindowsTelemetryCollector
+    from win_opt_agent.models import ActionType, VolumeInfo
+
+    snap = WindowsTelemetryCollector(runner=mock_runner).collect_all()
+    # Add a second SSD drive E:
+    snap.disk.volumes.append(
+        VolumeInfo(
+            drive_letter="E",
+            size_gb=1000.0,
+            free_gb=600.0,
+            free_percent=60.0,
+            media_type="NVMe",
+            health_status="Healthy",
+            last_optimized_days=14,  # 14 days ago -> SHOULD still propose TRIM
+        )
+    )
+    # Mark C: as trimmed 0 days ago via a prior session audit.jsonl
+    sess_dir = tmp_path / "20261218_040000"
+    sess_dir.mkdir()
+    recent_ts = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+    (sess_dir / "audit.jsonl").write_text(
+        json.dumps(
+            {
+                "proposal_id": "disk_trim_C",
+                "title": "Run SSD TRIM optimization on drive C:",
+                "action_type": ActionType.OPTIMIZE_VOLUME.value,
+                "status": "SUCCESS",
+                "started_at": recent_ts,
+                "finished_at": recent_ts,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    analysis = DeterministicAnalyzer().analyze(snap, session_id="recheck", sessions_root=tmp_path)
+    proposal_ids = {p.id for p in analysis.proposals}
+    assert "disk_trim_C" not in proposal_ids  # Recently trimmed -> suppressed!
+    assert "disk_trim_E" in proposal_ids      # 14 days old -> still suggested!
+

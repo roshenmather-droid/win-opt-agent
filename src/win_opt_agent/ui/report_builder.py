@@ -542,6 +542,7 @@ def render_report_html(
   const interactive = DATA.interactive;
   const dryRun = DATA.dry_run;
   const selectedIds = new Set();
+  const completedIds = new Set();
   let activeCategory = "all";
   let executionRunning = false;
 
@@ -686,21 +687,24 @@ def render_report_html(
     }}
 
     list.innerHTML = items.map(p => {{
-      const isSel = selectedIds.has(p.id);
+      const isDone = completedIds.has(p.id);
+      const isSel = !isDone && selectedIds.has(p.id);
       const adminWarn = p.requires_admin && !snap.system.is_admin
         ? '<span class="badge amber">Needs Administrator</span>'
         : (p.requires_admin ? '<span class="badge">Admin</span>' : '');
       const rebootBadge = p.requires_reboot ? '<span class="badge amber">May Require Reboot</span>' : '';
       const geminiBadge = p.source.includes("gemini") ? '<span class="badge purple">Gemini Explained</span>' : '';
+      const doneBadge = isDone ? '<span class="badge green">COMPLETED</span>' : '';
       const checkbox = interactive
-        ? `<input type="checkbox" class="action-chk" data-id="${{esc(p.id)}}" ${{isSel ? "checked" : ""}} />`
+        ? `<input type="checkbox" class="action-chk" data-id="${{esc(p.id)}}" ${{isSel ? "checked" : ""}} ${{isDone ? "disabled" : ""}} />`
         : '';
       return `
-        <div class="action-card ${{isSel ? "selected" : ""}}" data-card="${{esc(p.id)}}">
+        <div class="action-card ${{isSel ? "selected" : ""}}" style="${{isDone ? "opacity:0.65;border-color:var(--green);" : ""}}" data-card="${{esc(p.id)}}">
           ${{checkbox}}
           <div class="card-body">
             <div class="card-title-row">
               <span class="card-title">${{esc(p.title)}}</span>
+              ${{doneBadge}}
               ${{riskBadge(p.risk_level)}}
               ${{p.impact_summary ? `<span class="badge blue">${{esc(p.impact_summary)}}</span>` : ""}}
               ${{adminWarn}}
@@ -710,7 +714,7 @@ def render_report_html(
             <p class="card-desc">${{esc(p.description)}}</p>
             <p class="card-rationale"><strong>Why:</strong> ${{esc(p.rationale)}}</p>
             <details class="inspect">
-              <summary>Inspect Exact PowerShell Command &amp; Rollback Plan</summary>
+              <summary>Inspect Exact Command &amp; Rollback Plan</summary>
               <pre class="code">Action:   ${{esc(p.command_preview)}}\nRollback: ${{esc(p.rollback_preview)}}</pre>
             </details>
           </div>
@@ -828,7 +832,7 @@ def render_report_html(
     document.getElementById("sticky-bar").classList.remove("hidden");
     document.getElementById("btn-select-low").addEventListener("click", () => {{
       analysis.proposals.forEach(p => {{
-        if (p.risk_level === "LOW" && (!p.requires_admin || snap.system.is_admin)) {{
+        if (!completedIds.has(p.id) && p.risk_level === "LOW" && (!p.requires_admin || snap.system.is_admin)) {{
           selectedIds.add(p.id);
         }}
       }});
@@ -958,6 +962,14 @@ def render_report_html(
               modalBody.innerHTML += `<p style="color:var(--red);">${{esc(st.error)}}</p>`;
             }} else {{
               const d = st.delta_report;
+              (d.executions || []).forEach(ex => {{
+                if (ex.status === "SUCCESS") {{
+                  completedIds.add(ex.proposal_id);
+                  selectedIds.delete(ex.proposal_id);
+                }}
+              }});
+              renderActions();
+              updateStickyBar();
               renderDeltaBanner(d);
               modalTitle.textContent = dryRun ? "Dry-Run Complete" : "Execution Complete";
               modalBody.innerHTML = `

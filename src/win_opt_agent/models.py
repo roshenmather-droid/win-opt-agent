@@ -103,6 +103,7 @@ class VolumeInfo(BaseModel):
     health_status: str = "Healthy"
     wear_percent: int | None = None
     temperature_c: int | None = None
+    last_optimized_days: int | None = None
 
 
 class ReclaimableBucket(BaseModel):
