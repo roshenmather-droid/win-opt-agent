@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 import webbrowser
 from pathlib import Path
 from typing import Callable
@@ -21,6 +22,12 @@ from win_opt_agent.ui.report_builder import render_report_html
 from win_opt_agent.ui.web_server import LocalReviewServer
 
 
+def _default_sessions_root() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent / "sessions"
+    return Path.cwd() / "sessions"
+
+
 class OptimizationOrchestrator:
     """High-level coordinator for audit, optimize, and rollback workflows."""
 
@@ -32,12 +39,17 @@ class OptimizationOrchestrator:
         sessions_root: Path | None = None,
         console: Console | None = None,
     ) -> None:
+        native_default = runner is None and sys.platform == "win32"
         self.runner = runner or SubprocessPowerShellRunner()
-        self.collector = WindowsTelemetryCollector(runner=self.runner)
+        self.collector = WindowsTelemetryCollector(
+            runner=self.runner, use_native=native_default
+        )
         self.analyzer = DeterministicAnalyzer()
         self.gemini = gemini_advisor or GeminiAdvisor()
-        self.executor = ControlledExecutor(runner=self.runner, collector=self.collector)
-        self.sessions_root = sessions_root or (Path.cwd() / "sessions")
+        self.executor = ControlledExecutor(
+            runner=self.runner, collector=self.collector, use_native=native_default
+        )
+        self.sessions_root = sessions_root or _default_sessions_root()
         self.console = console or Console()
 
     def run_audit(

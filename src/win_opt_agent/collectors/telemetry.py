@@ -1,12 +1,21 @@
-"""Read-only Windows telemetry collector orchestrating all 6 PowerShell probes."""
+"""Read-only Windows telemetry collector (native Python/Win32 default, pluggable PowerShellRunner for tests)."""
 
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 from win_opt_agent.collectors.disk_scanner import (
     scan_large_downloads,
     scan_reclaimable_buckets,
+)
+from win_opt_agent.collectors.native_win import (
+    collect_apps_native,
+    collect_disk_native,
+    collect_drivers_native,
+    collect_memory_native,
+    collect_processes_services_native,
+    collect_system_native,
 )
 from win_opt_agent.collectors.runner import PowerShellRunner, SubprocessPowerShellRunner
 from win_opt_agent.models import (
@@ -38,20 +47,26 @@ def _normalize_dict_lists(data: dict[str, Any], list_keys: tuple[str, ...]) -> d
 
 
 class WindowsTelemetryCollector:
-    """Runs read-only PowerShell probes and pure-Python scanners to build a SystemSnapshot."""
+    """Collects Windows diagnostics natively via Win32/winreg/psutil (or via injected runner in tests)."""
 
     def __init__(
         self,
         runner: PowerShellRunner | None = None,
         *,
+        use_native: bool | None = None,
         enable_local_disk_scan: bool | None = None,
     ) -> None:
         self.runner = runner or SubprocessPowerShellRunner()
-        # Automatically enable pure-Python Windows cache/Downloads scanning when using real subprocess runner
+        # Default to native Win32/Python backend on Windows when no custom test runner was passed
+        self.use_native = (
+            use_native
+            if use_native is not None
+            else (runner is None and sys.platform == "win32")
+        )
         self.enable_local_disk_scan = (
             enable_local_disk_scan
             if enable_local_disk_scan is not None
-            else isinstance(self.runner, SubprocessPowerShellRunner)
+            else (self.use_native or isinstance(self.runner, SubprocessPowerShellRunner))
         )
 
     def _run_probe(self, script: str, warnings: list[str], timeout: int = 120) -> dict[str, Any]:
@@ -74,10 +89,14 @@ class WindowsTelemetryCollector:
             return {}
 
     def collect_system_info(self, warnings: list[str]) -> SystemInfo:
+        if self.use_native:
+            return collect_system_native()
         raw = self._run_probe("probes/get_system.ps1", warnings, timeout=45)
         return SystemInfo.model_validate(raw) if raw else SystemInfo()
 
     def collect_memory(self, warnings: list[str]) -> MemoryTelemetry:
+        if self.use_native:
+            return collect_memory_native()
         raw = self._run_probe("probes/get_memory.ps1", warnings, timeout=60)
         if not raw:
             return MemoryTelemetry()
@@ -85,6 +104,8 @@ class WindowsTelemetryCollector:
         return MemoryTelemetry.model_validate(norm)
 
     def collect_disk(self, warnings: list[str]) -> DiskTelemetry:
+        if self.use_native:
+            return collect_disk_native(warnings)
         raw = self._run_probe("probes/get_disk.ps1", warnings, timeout=180)
         if raw:
             norm = _normalize_dict_lists(raw, ("volumes", "reclaimable_buckets", "large_files"))
@@ -103,6 +124,8 @@ class WindowsTelemetryCollector:
         return disk
 
     def collect_drivers(self, warnings: list[str]) -> DriverTelemetry:
+        if self.use_native:
+            return collect_drivers_native(warnings)
         raw = self._run_probe("probes/get_drivers.ps1", warnings, timeout=180)
         if not raw:
             return DriverTelemetry()
@@ -112,6 +135,8 @@ class WindowsTelemetryCollector:
         return DriverTelemetry.model_validate(norm)
 
     def collect_processes(self, warnings: list[str]) -> ProcessServiceTelemetry:
+        if self.use_native:
+            return collect_processes_services_native()
         raw = self._run_probe("probes/get_processes_services.ps1", warnings, timeout=90)
         if not raw:
             return ProcessServiceTelemetry()
@@ -121,6 +146,8 @@ class WindowsTelemetryCollector:
         return ProcessServiceTelemetry.model_validate(norm)
 
     def collect_apps(self, warnings: list[str]) -> AppTelemetry:
+        if self.use_native:
+            return collect_apps_native()
         raw = self._run_probe("probes/get_apps.ps1", warnings, timeout=150)
         if not raw:
             return AppTelemetry()

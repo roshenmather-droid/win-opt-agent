@@ -144,6 +144,22 @@ It will **show you every rollback command first** and ask `Execute this rollback
 
 ---
 
+## Using Bitdefender? Build & Approve One Signed `win-opt-agent.exe`
+
+If you use **Bitdefender** (or another strict antivirus with behavioral monitoring):
+
+1. **Move the folder out of `Downloads`** to a clean path like **`C:\Tools\win-opt-agent`** (Bitdefender applies extra suspicion to anything run out of `Downloads`).
+2. **Build your single locally Authenticode-signed executable:**
+   - Double-click **`Build-Signed-Exe.bat`** (click **Yes** on the Administrator prompt).
+   - It compiles **`C:\Tools\win-opt-agent\dist\win-opt-agent.exe`**, creates a local Windows Code Signing certificate for your PC, installs it into Trusted Root & Trusted Publishers, and signs the `.exe`.
+   - *(If you have a `.env` file with your Gemini API key, it automatically copies `.env` into `dist\` too!)*
+3. **Approve that ONE `.exe` in Bitdefender (two places):**
+   - **Antivirus Exception**: Open **Bitdefender** → **Protection** → **Antivirus** → **Settings** → **Manage Exceptions** → **+ Add an Exception** → select `C:\Tools\win-opt-agent\dist\win-opt-agent.exe` → toggle **Antivirus** ON → **Save**.
+   - **Advanced Threat Defense (ATD) Exception**: Open **Bitdefender** → **Protection** → **Advanced Threat Defense** → **Settings** → **Manage Exceptions** → **+ Add an Exception** → select `C:\Tools\win-opt-agent\dist\win-opt-agent.exe` → toggle **Advanced Threat Defense** ON → **Save**.
+4. **Launch it:** Right-click **`C:\Tools\win-opt-agent\dist\win-opt-agent.exe`** → **Run as administrator**. Your browser opens the interactive review report automatically—and because `win-opt-agent` now uses native Python/Win32 APIs (`psutil`, `winreg`, `ctypes`, `sc.exe`, `defrag.exe`, `dism.exe`) instead of spawning `powershell.exe -ExecutionPolicy Bypass -File`, Bitdefender stays quiet!
+
+---
+
 ## Troubleshooting FAQ
 
 - **"Windows protected your PC" (SmartScreen popup when double-clicking `.bat`)**:
@@ -161,6 +177,7 @@ It will **show you every rollback command first** and ask `Execute this rollback
   Run: `.\run.ps1 -UI cli` (or `.\run.ps1 -UI cli -Admin`).
 - **Want to run 100% offline even with a `.env` file present?**
   Run: `.\run.ps1 -NoGemini`.
-- **"PowerShell script not found" warning in the report**:
-  If Windows Security or a third-party antivirus quarantined a `.ps1` file during ZIP extraction, check **Windows Security → Virus & threat protection → Protection history**, restore the file (or re-download the latest ZIP from GitHub), and re-run `Start-Optimizer.bat`.
+- **Bitdefender or Windows Security flagged a file**:
+  Move the repo out of `Downloads` to `C:\Tools\win-opt-agent`, run `Build-Signed-Exe.bat`, and add `C:\Tools\win-opt-agent\dist\win-opt-agent.exe` to both **Antivirus** and **Advanced Threat Defense** exceptions (see section above).
+
 

@@ -37,6 +37,7 @@ A local, auditable diagnostic and performance optimization agent for **Windows 1
    ```
 2. *(Optional)* Copy `.env.example` to `.env` and add your `GEMINI_API_KEY` from [Google AI Studio](https://aistudio.google.com/apikey).
 3. Launch:
+   - **Recommended for Bitdefender / Strict Antivirus (Single Locally Signed `.exe`)**: Move the folder to `C:\Tools\win-opt-agent`, double-click **`Build-Signed-Exe.bat`** to build & locally Authenticode-sign `dist\win-opt-agent.exe`, add that single `.exe` in Bitdefender (Antivirus + Advanced Threat Defense), then right-click `dist\win-opt-agent.exe` → **Run as administrator**.
    - **Standard User (Safe Audit & User Cleanups)**: Double-click **`Start-Optimizer.bat`** or run `.\run.ps1`
    - **Administrator Mode (Full Safety Checkpoint, Drivers, Services, System Temp)**: Double-click **`Start-Optimizer-Admin.bat`** or run `.\run.ps1 -Admin`
    - **Read-Only Audit Only**: `.\run.ps1 -Mode audit`
@@ -50,15 +51,20 @@ A local, auditable diagnostic and performance optimization agent for **Windows 1
 
 ```text
 win-opt-agent/
+├── Build-Signed-Exe.bat         # Double-click builder: creates & locally signs dist\win-opt-agent.exe
+├── build_exe.ps1                # PyInstaller + local Authenticode code signing script
 ├── Start-Optimizer.bat          # Double-click launcher (Standard User)
 ├── Start-Optimizer-Admin.bat    # Double-click launcher (Administrator UAC)
 ├── run.ps1                      # PowerShell bootstrapper (.venv + .env + CLI)
-├── WINDOWS_GUIDE.md             # Zero-jargon step-by-step Windows Idiot's Guide
+├── WINDOWS_GUIDE.md             # Zero-jargon step-by-step Windows & Bitdefender Idiot's Guide
 ├── src/win_opt_agent/
-│   ├── cli.py                   # CLI: audit | optimize | rollback
+│   ├── cli.py                   # CLI & frozen .exe entry point (auto-loads .env)
 │   ├── models.py                # Pydantic telemetry, proposal & manifest schemas
 │   ├── safety.py                # Immutable SafetyPolicy firewall
-│   ├── collectors/              # Read-only PowerShell probe runners & parsers
+│   ├── collectors/
+│   │   ├── native_win.py        # Native Win32/winreg/psutil/OS-binary backend (zero ExecutionPolicy Bypass)
+│   │   ├── disk_scanner.py      # Pure-Python cache scanner, relocated Downloads resolver & cleaner
+│   │   └── telemetry.py         # Collector orchestrator
 │   ├── agent/
 │   │   ├── analyzer.py          # Offline deterministic rule engine + aggressive advisories
 │   │   ├── gemini_advisor.py    # PII-sanitized Gemini REST advisor + offline fallback
@@ -67,13 +73,10 @@ win-opt-agent/
 │   │   ├── report_builder.py    # Self-contained HTML report + interactive verification modal
 │   │   └── web_server.py        # 127.0.0.1 CSRF-protected local review server
 │   ├── hitl/gate.py             # Interactive Rich CLI approval gate (--ui cli)
-│   ├── executor/
-│   │   ├── checkpoint.py        # System Restore Point, registry/service/driver backup, rollback.ps1
-│   │   └── runner.py            # Controlled executor with SHA-256 verification & delta report
-│   └── powershell/
-│       ├── probes/              # 6 read-only PowerShell 5.1+ JSON telemetry probes
-│       └── actions/             # 10 parameterized, auditable PowerShell 5.1+ action scripts
-└── tests/                       # Comprehensive pytest suite (collectors, analyzer, Gemini, safety, HITL, PS 5.1)
+│   └── executor/
+│       ├── checkpoint.py        # System Restore Point, registry/service/driver backup, rollback.ps1
+│       └── runner.py            # Controlled executor with SHA-256 verification & delta report
+└── tests/                       # 48 automated pytest tests (collectors, native Win32 parsers, Gemini, safety, HITL)
 ```
 
 ---

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -11,6 +12,7 @@ from win_opt_agent.collectors.disk_scanner import (
     PYTHON_CLEANUP_TARGETS,
     clean_disk_target_python,
 )
+from win_opt_agent.collectors.native_win import execute_native_action
 from win_opt_agent.collectors.runner import PowerShellRunner, SubprocessPowerShellRunner
 from win_opt_agent.collectors.telemetry import WindowsTelemetryCollector
 from win_opt_agent.executor.checkpoint import SafetyCheckpoint
@@ -33,15 +35,21 @@ class ControlledExecutor:
         runner: PowerShellRunner,
         collector: WindowsTelemetryCollector | None = None,
         *,
+        use_native: bool | None = None,
         use_python_disk_cleaner: bool | None = None,
     ) -> None:
         self.runner = runner
         self.collector = collector or WindowsTelemetryCollector(runner=runner)
-        self.checkpoint = SafetyCheckpoint(runner=runner)
+        self.use_native = (
+            use_native
+            if use_native is not None
+            else (isinstance(runner, SubprocessPowerShellRunner) and sys.platform == "win32")
+        )
+        self.checkpoint = SafetyCheckpoint(runner=runner, use_native=self.use_native)
         self.use_python_disk_cleaner = (
             use_python_disk_cleaner
             if use_python_disk_cleaner is not None
-            else isinstance(runner, SubprocessPowerShellRunner)
+            else (self.use_native or isinstance(runner, SubprocessPowerShellRunner))
         )
 
     def execute(
@@ -222,6 +230,21 @@ class ControlledExecutor:
         return delta
 
     def _run_single_action(self, prop: ActionProposal, started_at: str) -> ExecutionRecord:
+        if self.use_native:
+            ok, msg, rb = execute_native_action(prop.action_type.value, prop.parameters)
+            return ExecutionRecord(
+                proposal_id=prop.id,
+                title=prop.title,
+                action_type=prop.action_type,
+                status="SUCCESS" if ok else "FAILED",
+                started_at=started_at,
+                finished_at=datetime.now(timezone.utc).isoformat(),
+                exit_code=0 if ok else 1,
+                stdout=msg,
+                stderr="" if ok else msg,
+                rollback_command=rb or prop.rollback_preview,
+            )
+
         if (
             self.use_python_disk_cleaner
             and prop.action_type == ActionType.CLEAN_DISK_TARGET

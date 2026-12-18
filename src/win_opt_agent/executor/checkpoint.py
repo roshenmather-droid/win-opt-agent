@@ -2,18 +2,30 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import Callable
 
-from win_opt_agent.collectors.runner import PowerShellRunner
+from win_opt_agent.collectors.native_win import create_native_checkpoint
+from win_opt_agent.collectors.runner import PowerShellRunner, SubprocessPowerShellRunner
 from win_opt_agent.models import CheckpointResult
 
 
 class SafetyCheckpoint:
     """Creates a Windows System Restore Point and exports state backups before the first change."""
 
-    def __init__(self, runner: PowerShellRunner) -> None:
+    def __init__(
+        self,
+        runner: PowerShellRunner,
+        *,
+        use_native: bool | None = None,
+    ) -> None:
         self.runner = runner
+        self.use_native = (
+            use_native
+            if use_native is not None
+            else (isinstance(runner, SubprocessPowerShellRunner) and sys.platform == "win32")
+        )
 
     def create(
         self,
@@ -35,6 +47,25 @@ class SafetyCheckpoint:
             return CheckpointResult(
                 restore_point_created=False,
                 restore_point_message=msg,
+                rollback_script_path=str(rollback_path),
+            )
+
+        backup_dir = session_dir / "backups"
+
+        if self.use_native:
+            if progress_cb:
+                progress_cb("Creating Windows System Restore Point and exporting settings backup...")
+            rp_ok, rp_msg, startup_path, services_path, driver_path = create_native_checkpoint(
+                session_id,
+                backup_dir,
+                include_drivers=include_drivers,
+            )
+            return CheckpointResult(
+                restore_point_created=rp_ok,
+                restore_point_message=rp_msg,
+                startup_backup_path=startup_path,
+                services_backup_path=services_path,
+                driver_backup_path=driver_path,
                 rollback_script_path=str(rollback_path),
             )
 
@@ -61,7 +92,6 @@ class SafetyCheckpoint:
                 + (", and third-party drivers..." if include_drivers else "...")
             )
 
-        backup_dir = session_dir / "backups"
         bk_out = self.runner.run_script(
             "actions/backup_state.ps1",
             params={"BackupDir": str(backup_dir), "IncludeDrivers": include_drivers},

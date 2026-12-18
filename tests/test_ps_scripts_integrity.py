@@ -12,9 +12,10 @@ PS_ROOT = REPO_ROOT / "src" / "win_opt_agent" / "powershell"
 
 def _all_ps1_files() -> list[Path]:
     files = list(PS_ROOT.rglob("*.ps1"))
-    launcher = REPO_ROOT / "run.ps1"
-    if launcher.exists():
-        files.append(launcher)
+    for root_ps in ("run.ps1", "build_exe.ps1"):
+        p = REPO_ROOT / root_ps
+        if p.exists():
+            files.append(p)
     return sorted(files)
 
 

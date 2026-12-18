@@ -1,12 +1,40 @@
-"""CLI entry point for win-opt-agent."""
+"""CLI entry point for win-opt-agent (supports both python -m and frozen win-opt-agent.exe)."""
 
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
 from win_opt_agent.agent.orchestrator import OptimizationOrchestrator
+
+
+def _load_dotenv_if_present() -> None:
+    """Load optional .env (GEMINI_API_KEY) from next to the .exe or working directory."""
+    candidates: list[Path] = []
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        candidates.append(exe_dir / ".env")
+        candidates.append(exe_dir.parent / ".env")
+    candidates.append(Path.cwd() / ".env")
+
+    for env_path in candidates:
+        if not env_path.is_file():
+            continue
+        try:
+            for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, val = line.split("=", 1)
+                key = key.strip()
+                val = val.strip().strip('"').strip("'")
+                if key and val and key not in os.environ:
+                    os.environ[key] = val
+        except OSError:
+            continue
+        break
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -18,9 +46,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--sessions-dir",
         type=Path,
         default=None,
-        help="Directory where session reports, backups, and rollback scripts are saved (default: ./sessions).",
+        help="Directory where session reports, backups, and rollback scripts are saved.",
     )
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command")
 
     # audit
     p_audit = sub.add_parser("audit", help="Run a 100%% read-only system audit and generate report.html.")
@@ -61,8 +89,15 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _load_dotenv_if_present()
+    effective_argv = list(sys.argv[1:] if argv is None else argv)
+
+    # Double-clicking win-opt-agent.exe launches with no args -> default to interactive optimize mode!
+    if not effective_argv:
+        effective_argv = ["optimize", "--ui", "web"]
+
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(effective_argv)
 
     orch = OptimizationOrchestrator(sessions_root=args.sessions_dir)
 
@@ -70,12 +105,12 @@ def main(argv: list[str] | None = None) -> int:
         orch.run_audit(use_gemini=not args.no_gemini, open_report=args.open_report)
         return 0
 
-    if args.command == "optimize":
+    if args.command == "optimize" or args.command is None:
         orch.run_optimize(
-            ui_mode=args.ui,
-            dry_run=args.dry_run,
-            use_gemini=not args.no_gemini,
-            open_browser=not args.no_browser,
+            ui_mode=getattr(args, "ui", "web"),
+            dry_run=getattr(args, "dry_run", False),
+            use_gemini=not getattr(args, "no_gemini", False),
+            open_browser=not getattr(args, "no_browser", False),
         )
         return 0
 
@@ -87,4 +122,11 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    exit_code = main()
+    # Keep console open briefly if launched by double-clicking the frozen .exe
+    if getattr(sys, "frozen", False) and len(sys.argv) <= 1:
+        try:
+            input("\nPress Enter to close...")
+        except EOFError:
+            pass
+    sys.exit(exit_code)
