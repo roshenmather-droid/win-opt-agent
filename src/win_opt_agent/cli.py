@@ -78,6 +78,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="Start the local review web UI without automatically launching a browser tab.",
     )
 
+    # disk (fast dedicated Disk Space Saver & Optimizer)
+    p_disk = sub.add_parser(
+        "disk",
+        help="Run a fast deep Disk Space Saver & Optimizer scan (caches, folder map, stale installers, SHA-256 duplicates, CompactOS, Storage Sense).",
+    )
+    p_disk.add_argument(
+        "--ui",
+        choices=("web", "cli"),
+        default="web",
+        help="Review interface: 'web' (opens directly on Disk Saver tab, default) or 'cli'.",
+    )
+    p_disk.add_argument("--dry-run", action="store_true", help="Simulate without changing anything on the PC.")
+    p_disk.add_argument("--no-gemini", action="store_true", help="Run strictly offline without calling Gemini.")
+    p_disk.add_argument("--no-browser", action="store_true", help="Do not auto-open a browser tab.")
+
     # rollback
     p_rb = sub.add_parser(
         "rollback",
@@ -103,6 +118,16 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "audit":
         orch.run_audit(use_gemini=not args.no_gemini, open_report=args.open_report)
+        return 0
+
+    if args.command == "disk":
+        orch.run_optimize(
+            ui_mode=getattr(args, "ui", "web"),
+            dry_run=getattr(args, "dry_run", False),
+            use_gemini=not getattr(args, "no_gemini", False),
+            open_browser=not getattr(args, "no_browser", False),
+            disk_only=True,
+        )
         return 0
 
     if args.command == "optimize" or args.command is None:

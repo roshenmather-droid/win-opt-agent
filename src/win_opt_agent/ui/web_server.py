@@ -36,12 +36,14 @@ class LocalReviewServer:
         execute_callback: ExecuteCallback,
         *,
         dry_run: bool = False,
+        default_tab: str = "actions",
         host: str = "127.0.0.1",
         port: int = 0,
     ) -> None:
         self.analysis = analysis
         self.execute_callback = execute_callback
         self.dry_run = dry_run
+        self.default_tab = default_tab
         self.host = host
         self.port = port
         self.session_token = secrets.token_urlsafe(24)
@@ -92,6 +94,7 @@ class LocalReviewServer:
                         dry_run=parent.dry_run,
                         session_token=parent.session_token,
                         delta_report=parent._delta_report,
+                        default_tab=parent.default_tab,
                     ).encode("utf-8")
                     self.send_response(HTTPStatus.OK)
                     self.send_header("Content-Type", "text/html; charset=utf-8")

@@ -1,6 +1,6 @@
-"""Pure-Python disk cache measurement, relocated Downloads detection, and safe cache cleanup.
+"""Pure-Python disk cache measurement, relocated Known Folder detection, and safe cache cleanup.
 
-Keeping filesystem traversal and browser/dev cache paths in Python rather than
+Keeping filesystem traversal and browser/app/dev cache paths in Python rather than
 unsigned PowerShell scripts avoids antivirus infostealer heuristics and runs
 significantly faster via os.scandir.
 """
@@ -20,16 +20,33 @@ from win_opt_agent.models import LargeFileEntry, ReclaimableBucket
 # Targets handled directly in Python (pure directory/file cleanup, zero PowerShell needed).
 PYTHON_CLEANUP_TARGETS: frozenset[str] = frozenset(
     {
+        # Windows system & OS caches
         "user_temp",
         "windows_temp",
+        "windows_upgrade_logs",
         "wer_reports",
         "crash_dumps",
+        "thumbnail_cache",
+        "directx_shader_cache",
+        "defender_scan_logs",
+        # Browser caches (cache-only; never cookies/passwords/history)
         "chrome_cache",
         "edge_cache",
         "firefox_cache",
+        "brave_cache",
+        # Desktop app & gaming caches
+        "teams_cache",
+        "discord_cache",
+        "spotify_cache",
+        "steam_http_cache",
+        # Developer & package caches
         "pip_cache",
         "npm_cache",
         "nuget_cache",
+        "yarn_pnpm_cache",
+        "gradle_maven_cache",
+        "cargo_cache",
+        "vscode_cache",
     }
 )
 
@@ -42,6 +59,9 @@ class CacheTargetSpec:
     older_than_hours: int
     requires_admin: bool
     description: str
+    bucket_group: str = "system"  # system | browser | apps | developer
+    filename_prefixes: tuple[str, ...] = ()
+    allowed_extensions: tuple[str, ...] = ()
 
 
 def resolve_downloads_dir(
@@ -83,14 +103,40 @@ def resolve_downloads_dir(
     return None
 
 
+def _find_chromium_profile_caches(user_data_root: Path) -> tuple[Path, ...]:
+    """Find Cache_Data, Code Cache, and GPUCache across Default and Profile * directories only."""
+    if not user_data_root.is_dir():
+        return ()
+    found: list[Path] = []
+    try:
+        for entry in os.scandir(user_data_root):
+            if not entry.is_dir():
+                continue
+            if entry.name == "Default" or entry.name.startswith("Profile "):
+                base = Path(entry.path)
+                for rel in (
+                    Path("Cache") / "Cache_Data",
+                    Path("Code Cache"),
+                    Path("GPUCache"),
+                ):
+                    c = base / rel
+                    if c.is_dir():
+                        found.append(c)
+    except OSError:
+        pass
+    return tuple(found)
+
+
 def build_default_cache_specs(env: dict[str, str] | None = None) -> list[CacheTargetSpec]:
-    """Build whitelisted temp/cache target definitions from Windows environment variables."""
+    """Build 25+ whitelisted temp/cache target definitions from Windows environment variables."""
     e = env if env is not None else dict(os.environ)
     temp_dir = e.get("TEMP") or e.get("TMP") or ""
     local_app = e.get("LOCALAPPDATA") or ""
+    roaming_app = e.get("APPDATA") or ""
     user_profile = e.get("USERPROFILE") or ""
     win_dir = e.get("SystemRoot") or r"C:\Windows"
     prog_data = e.get("ProgramData") or r"C:\ProgramData"
+    prog_files_x86 = e.get("ProgramFiles(x86)") or r"C:\Program Files (x86)"
 
     specs: list[CacheTargetSpec] = []
 
@@ -99,6 +145,9 @@ def build_default_cache_specs(env: dict[str, str] | None = None) -> list[CacheTa
             return ()
         return (Path(*parts),)
 
+    # ------------------------------------------------------------------
+    # 1. WINDOWS SYSTEM & OS CACHES
+    # ------------------------------------------------------------------
     specs.append(
         CacheTargetSpec(
             target_id="user_temp",
@@ -106,6 +155,7 @@ def build_default_cache_specs(env: dict[str, str] | None = None) -> list[CacheTa
             paths=_p(temp_dir),
             older_than_hours=24,
             requires_admin=False,
+            bucket_group="system",
             description="Temporary files created by applications older than 24 hours.",
         )
     )
@@ -116,6 +166,7 @@ def build_default_cache_specs(env: dict[str, str] | None = None) -> list[CacheTa
             paths=(Path(win_dir) / "Temp",),
             older_than_hours=24,
             requires_admin=True,
+            bucket_group="system",
             description="System-wide temporary files older than 24 hours.",
         )
     )
@@ -126,58 +177,172 @@ def build_default_cache_specs(env: dict[str, str] | None = None) -> list[CacheTa
             paths=(Path(win_dir) / "SoftwareDistribution" / "Download",),
             older_than_hours=24,
             requires_admin=True,
+            bucket_group="system",
             description="Cached installer payloads already downloaded by Windows Update.",
         )
     )
     specs.append(
         CacheTargetSpec(
-            target_id="wer_reports",
-            label="Windows Error Reporting Logs",
-            paths=(Path(prog_data) / "Microsoft" / "Windows" / "WER" / "ReportArchive",),
+            target_id="delivery_optimization",
+            label="Windows Delivery Optimization Cache",
+            paths=(
+                Path(win_dir)
+                / "ServiceProfiles"
+                / "NetworkService"
+                / "AppData"
+                / "Local"
+                / "Microsoft"
+                / "Windows"
+                / "DeliveryOptimization"
+                / "Cache",
+            ),
             older_than_hours=0,
             requires_admin=True,
-            description="Archived application crash diagnostic reports.",
+            bucket_group="system",
+            description="Peer-to-peer Windows Update & Store download cache.",
         )
     )
     specs.append(
         CacheTargetSpec(
-            target_id="crash_dumps",
-            label="System Crash Dumps",
-            paths=(Path(win_dir) / "Minidump",),
+            target_id="windows_upgrade_logs",
+            label="Windows CBS / DISM & Upgrade Logs (>7 days)",
+            paths=(
+                Path(win_dir) / "Logs" / "CBS",
+                Path(win_dir) / "Logs" / "DISM",
+                Path(win_dir) / "Panther",
+            ),
+            older_than_hours=168,
+            requires_admin=True,
+            bucket_group="system",
+            allowed_extensions=(".log", ".cab", ".etl"),
+            description="Archived Windows servicing and upgrade diagnostic logs older than 7 days.",
+        )
+    )
+
+    wer_paths = [Path(prog_data) / "Microsoft" / "Windows" / "WER" / "ReportArchive"]
+    if local_app:
+        wer_paths.append(Path(local_app) / "Microsoft" / "Windows" / "WER" / "ReportArchive")
+    specs.append(
+        CacheTargetSpec(
+            target_id="wer_reports",
+            label="Windows Error Reporting Logs",
+            paths=tuple(wer_paths),
             older_than_hours=0,
             requires_admin=True,
-            description="Old kernel BSOD minidump files.",
+            bucket_group="system",
+            description="Archived application crash diagnostic reports.",
+        )
+    )
+
+    dump_paths = [Path(win_dir) / "Minidump"]
+    if local_app:
+        dump_paths.append(Path(local_app) / "CrashDumps")
+    specs.append(
+        CacheTargetSpec(
+            target_id="crash_dumps",
+            label="System & App Crash Dumps",
+            paths=tuple(dump_paths),
+            older_than_hours=0,
+            requires_admin=True,
+            bucket_group="system",
+            description="Old kernel BSOD minidumps and application crash .dmp files.",
+        )
+    )
+
+    specs.append(
+        CacheTargetSpec(
+            target_id="defender_scan_logs",
+            label="Windows Defender Old Scan History Logs (>7 days)",
+            paths=(Path(prog_data) / "Microsoft" / "Windows Defender" / "Scans" / "History" / "Results",),
+            older_than_hours=168,
+            requires_admin=True,
+            bucket_group="system",
+            description="Old scan result history logs only (never touches quarantine or Defender protection).",
         )
     )
 
     if local_app:
         specs.append(
             CacheTargetSpec(
-                target_id="chrome_cache",
-                label="Google Chrome Cache (Cache Only)",
-                paths=(
-                    Path(local_app) / "Google" / "Chrome" / "User Data" / "Default" / "Cache" / "Cache_Data",
-                    Path(local_app) / "Google" / "Chrome" / "User Data" / "Default" / "Code Cache",
-                ),
+                target_id="thumbnail_cache",
+                label="Windows Thumbnail & Icon Cache",
+                paths=(Path(local_app) / "Microsoft" / "Windows" / "Explorer",),
                 older_than_hours=0,
                 requires_admin=False,
-                description="Temporary web cache only. Never touches bookmarks, cookies, history, or passwords.",
+                bucket_group="system",
+                filename_prefixes=("thumbcache_", "iconcache_"),
+                allowed_extensions=(".db",),
+                description="Cached Explorer image thumbnails and icons; Windows rebuilds them automatically.",
             )
         )
         specs.append(
             CacheTargetSpec(
-                target_id="edge_cache",
-                label="Microsoft Edge Cache (Cache Only)",
+                target_id="directx_shader_cache",
+                label="DirectX, NVIDIA & AMD GPU Shader Cache",
                 paths=(
-                    Path(local_app) / "Microsoft" / "Edge" / "User Data" / "Default" / "Cache" / "Cache_Data",
-                    Path(local_app) / "Microsoft" / "Edge" / "User Data" / "Default" / "Code Cache",
+                    Path(local_app) / "D3DSCache",
+                    Path(local_app) / "NVIDIA" / "DXCache",
+                    Path(local_app) / "NVIDIA" / "GLCache",
+                    Path(local_app) / "AMD" / "DxCache",
                 ),
                 older_than_hours=0,
                 requires_admin=False,
-                description="Temporary web cache only. Never touches bookmarks, cookies, history, or passwords.",
+                bucket_group="system",
+                description="Compiled GPU shader caches that grow over time across games and driver updates.",
             )
         )
-        # Firefox cache lives under LocalAppData\Mozilla\Firefox\Profiles\<profile>\cache2
+
+        # ------------------------------------------------------------------
+        # 2. BROWSER CACHES (CACHE-ONLY — ALL PROFILES)
+        # ------------------------------------------------------------------
+        chrome_paths = _find_chromium_profile_caches(Path(local_app) / "Google" / "Chrome" / "User Data") or (
+            Path(local_app) / "Google" / "Chrome" / "User Data" / "Default" / "Cache" / "Cache_Data",
+            Path(local_app) / "Google" / "Chrome" / "User Data" / "Default" / "Code Cache",
+        )
+        specs.append(
+            CacheTargetSpec(
+                target_id="chrome_cache",
+                label="Google Chrome Cache (All Profiles, Cache Only)",
+                paths=chrome_paths,
+                older_than_hours=0,
+                requires_admin=False,
+                bucket_group="browser",
+                description="Temporary web/code/GPU cache only. Never touches bookmarks, cookies, history, or passwords.",
+            )
+        )
+
+        edge_paths = _find_chromium_profile_caches(Path(local_app) / "Microsoft" / "Edge" / "User Data") or (
+            Path(local_app) / "Microsoft" / "Edge" / "User Data" / "Default" / "Cache" / "Cache_Data",
+            Path(local_app) / "Microsoft" / "Edge" / "User Data" / "Default" / "Code Cache",
+        )
+        specs.append(
+            CacheTargetSpec(
+                target_id="edge_cache",
+                label="Microsoft Edge Cache (All Profiles, Cache Only)",
+                paths=edge_paths,
+                older_than_hours=0,
+                requires_admin=False,
+                bucket_group="browser",
+                description="Temporary web/code/GPU cache only. Never touches bookmarks, cookies, history, or passwords.",
+            )
+        )
+
+        brave_paths = _find_chromium_profile_caches(
+            Path(local_app) / "BraveSoftware" / "Brave-Browser" / "User Data"
+        )
+        if brave_paths:
+            specs.append(
+                CacheTargetSpec(
+                    target_id="brave_cache",
+                    label="Brave Browser Cache (All Profiles, Cache Only)",
+                    paths=brave_paths,
+                    older_than_hours=0,
+                    requires_admin=False,
+                    bucket_group="browser",
+                    description="Temporary web/code/GPU cache only. Never touches bookmarks, cookies, or wallets.",
+                )
+            )
+
         ff_root = Path(local_app) / "Mozilla" / "Firefox" / "Profiles"
         ff_caches: list[Path] = []
         if ff_root.is_dir():
@@ -197,9 +362,87 @@ def build_default_cache_specs(env: dict[str, str] | None = None) -> list[CacheTa
                     paths=tuple(ff_caches),
                     older_than_hours=0,
                     requires_admin=False,
+                    bucket_group="browser",
                     description="Temporary Firefox cache2 directory only. Never touches profiles, bookmarks, or cookies.",
                 )
             )
+
+        # ------------------------------------------------------------------
+        # 3. DESKTOP APP & GAMING CACHES
+        # ------------------------------------------------------------------
+        teams_paths: list[Path] = [
+            Path(local_app) / "Packages" / "MSTeams_8wekyb3d8bbwe" / "LocalCache" / "Microsoft" / "MSTeams" / "EBWebView" / "Default" / "Cache" / "Cache_Data",
+        ]
+        if roaming_app:
+            teams_paths.extend(
+                [
+                    Path(roaming_app) / "Microsoft" / "Teams" / "Cache",
+                    Path(roaming_app) / "Microsoft" / "Teams" / "Code Cache",
+                    Path(roaming_app) / "Microsoft" / "Teams" / "GPUCache",
+                ]
+            )
+        specs.append(
+            CacheTargetSpec(
+                target_id="teams_cache",
+                label="Microsoft Teams Cache",
+                paths=tuple(teams_paths),
+                older_than_hours=0,
+                requires_admin=False,
+                bucket_group="apps",
+                description="Cached Teams media, web views, and GPU cache (Teams remains signed in).",
+            )
+        )
+
+        if roaming_app:
+            specs.append(
+                CacheTargetSpec(
+                    target_id="discord_cache",
+                    label="Discord Cache",
+                    paths=(
+                        Path(roaming_app) / "discord" / "Cache" / "Cache_Data",
+                        Path(roaming_app) / "discord" / "Code Cache",
+                        Path(roaming_app) / "discord" / "GPUCache",
+                    ),
+                    older_than_hours=0,
+                    requires_admin=False,
+                    bucket_group="apps",
+                    description="Cached Discord images and web bundles (never touches login or settings).",
+                )
+            )
+
+        specs.append(
+            CacheTargetSpec(
+                target_id="spotify_cache",
+                label="Spotify Offline Audio Stream Cache",
+                paths=(
+                    Path(local_app) / "Spotify" / "Data",
+                    Path(local_app) / "Spotify" / "Storage",
+                ),
+                older_than_hours=0,
+                requires_admin=False,
+                bucket_group="apps",
+                description="Temporary streamed song cache (often grows to 2–10 GB; Spotify re-streams smoothly).",
+            )
+        )
+
+        specs.append(
+            CacheTargetSpec(
+                target_id="steam_http_cache",
+                label="Steam Web & Download Cache",
+                paths=(
+                    Path(prog_files_x86) / "Steam" / "appcache" / "httpcache",
+                    Path(local_app) / "Steam" / "htmlcache" / "Cache" / "Cache_Data",
+                ),
+                older_than_hours=0,
+                requires_admin=False,
+                bucket_group="apps",
+                description="Steam store browser cache only (never touches installed games or save files).",
+            )
+        )
+
+        # ------------------------------------------------------------------
+        # 4. DEVELOPER & PACKAGE CACHES
+        # ------------------------------------------------------------------
         specs.append(
             CacheTargetSpec(
                 target_id="pip_cache",
@@ -207,6 +450,7 @@ def build_default_cache_specs(env: dict[str, str] | None = None) -> list[CacheTa
                 paths=(Path(local_app) / "pip" / "Cache",),
                 older_than_hours=0,
                 requires_admin=False,
+                bucket_group="developer",
                 description="Downloaded Python wheel archive cache.",
             )
         )
@@ -217,7 +461,40 @@ def build_default_cache_specs(env: dict[str, str] | None = None) -> list[CacheTa
                 paths=(Path(local_app) / "npm-cache",),
                 older_than_hours=0,
                 requires_admin=False,
+                bucket_group="developer",
                 description="Downloaded npm package cache.",
+            )
+        )
+        specs.append(
+            CacheTargetSpec(
+                target_id="yarn_pnpm_cache",
+                label="Yarn & pnpm Package Cache",
+                paths=(
+                    Path(local_app) / "Yarn" / "Cache",
+                    Path(local_app) / "pnpm" / "store",
+                ),
+                older_than_hours=0,
+                requires_admin=False,
+                bucket_group="developer",
+                description="Cached JavaScript/TypeScript Yarn and pnpm package archives.",
+            )
+        )
+
+    if roaming_app:
+        specs.append(
+            CacheTargetSpec(
+                target_id="vscode_cache",
+                label="VS Code Cache & Old Extension Archives",
+                paths=(
+                    Path(roaming_app) / "Code" / "Cache" / "Cache_Data",
+                    Path(roaming_app) / "Code" / "CachedData",
+                    Path(roaming_app) / "Code" / "CachedExtensionVSIXs",
+                    Path(roaming_app) / "Code" / "GPUCache",
+                ),
+                older_than_hours=0,
+                requires_admin=False,
+                bucket_group="developer",
+                description="VS Code temporary caches and old extension installers (never touches settings or extensions).",
             )
         )
 
@@ -229,18 +506,45 @@ def build_default_cache_specs(env: dict[str, str] | None = None) -> list[CacheTa
                 paths=(Path(user_profile) / ".nuget" / "packages",),
                 older_than_hours=0,
                 requires_admin=False,
-                description="Cached .NET NuGet packages.",
+                bucket_group="developer",
+                description="Cached .NET NuGet packages (restored on next build).",
+            )
+        )
+        specs.append(
+            CacheTargetSpec(
+                target_id="gradle_maven_cache",
+                label="Gradle & Maven Build Caches",
+                paths=(
+                    Path(user_profile) / ".gradle" / "caches",
+                    Path(user_profile) / ".m2" / "repository",
+                ),
+                older_than_hours=0,
+                requires_admin=False,
+                bucket_group="developer",
+                description="Cached JVM/Android build artifacts (re-downloaded automatically on next build).",
+            )
+        )
+        specs.append(
+            CacheTargetSpec(
+                target_id="cargo_cache",
+                label="Rust Cargo Crate Cache",
+                paths=(Path(user_profile) / ".cargo" / "registry" / "cache",),
+                older_than_hours=0,
+                requires_admin=False,
+                bucket_group="developer",
+                description="Downloaded Rust crate archives.",
             )
         )
 
     return specs
 
 
-def _iter_files_safe(root: Path):
+def _iter_files_safe(root: Path, *, max_entries: int | None = None):
     """Iterative os.scandir file walker immune to PermissionError and broken symlinks."""
     if not root.is_dir():
         return
     stack = [root]
+    yielded = 0
     while stack:
         current = stack.pop()
         try:
@@ -253,19 +557,38 @@ def _iter_files_safe(root: Path):
                             stack.append(Path(entry.path))
                         elif entry.is_file(follow_symlinks=False):
                             yield entry
+                            yielded += 1
+                            if max_entries is not None and yielded >= max_entries:
+                                return
                     except OSError:
                         continue
         except OSError:
             continue
 
 
-def measure_directories(paths: tuple[Path, ...], older_than_hours: int = 0) -> tuple[float, int]:
+def _matches_spec_filters(entry_name: str, spec: CacheTargetSpec) -> bool:
+    low = entry_name.lower()
+    if spec.filename_prefixes and not any(low.startswith(p) for p in spec.filename_prefixes):
+        return False
+    if spec.allowed_extensions and not any(low.endswith(ext) for ext in spec.allowed_extensions):
+        return False
+    return True
+
+
+def measure_directories(
+    paths: tuple[Path, ...],
+    older_than_hours: int = 0,
+    *,
+    spec: CacheTargetSpec | None = None,
+) -> tuple[float, int]:
     """Return (size_mb, file_count) across one or more directories."""
     cutoff = time.time() - (older_than_hours * 3600) if older_than_hours > 0 else None
     total_bytes = 0
     file_count = 0
     for root in paths:
         for entry in _iter_files_safe(root):
+            if spec is not None and not _matches_spec_filters(entry.name, spec):
+                continue
             try:
                 st = entry.stat(follow_symlinks=False)
                 if cutoff is not None and st.st_mtime >= cutoff:
@@ -282,7 +605,9 @@ def scan_reclaimable_buckets(specs: list[CacheTargetSpec] | None = None) -> list
     active_specs = specs if specs is not None else build_default_cache_specs()
     buckets: list[ReclaimableBucket] = []
     for spec in active_specs:
-        size_mb, count = measure_directories(spec.paths, older_than_hours=spec.older_than_hours)
+        size_mb, count = measure_directories(
+            spec.paths, older_than_hours=spec.older_than_hours, spec=spec
+        )
         buckets.append(
             ReclaimableBucket(
                 target_id=spec.target_id,
@@ -292,6 +617,7 @@ def scan_reclaimable_buckets(specs: list[CacheTargetSpec] | None = None) -> list
                 file_count=count,
                 requires_admin=spec.requires_admin,
                 description=spec.description,
+                bucket_group=spec.bucket_group,
             )
         )
     return buckets
@@ -354,6 +680,8 @@ def clean_disk_target_python(
 
     for root in spec.paths:
         for entry in list(_iter_files_safe(root)):
+            if not _matches_spec_filters(entry.name, spec):
+                continue
             try:
                 st = entry.stat(follow_symlinks=False)
                 if cutoff is not None and st.st_mtime >= cutoff:

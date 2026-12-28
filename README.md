@@ -40,6 +40,7 @@ A local, auditable diagnostic and performance optimization agent for **Windows 1
    - **Recommended for Bitdefender / Strict Antivirus (Single Locally Signed `.exe`)**: Move the folder to `C:\Tools\win-opt-agent`, double-click **`Build-Signed-Exe.bat`** to build & locally Authenticode-sign `dist\win-opt-agent.exe`, add that single `.exe` in Bitdefender (Antivirus + Advanced Threat Defense), then right-click `dist\win-opt-agent.exe` → **Run as administrator**.
    - **Standard User (Safe Audit & User Cleanups)**: Double-click **`Start-Optimizer.bat`** or run `.\run.ps1`
    - **Administrator Mode (Full Safety Checkpoint, Drivers, Services, System Temp)**: Double-click **`Start-Optimizer-Admin.bat`** or run `.\run.ps1 -Admin`
+   - **Dedicated Fast Disk Space Saver & Optimizer**: Double-click **`Start-Disk-Saver.bat`** (or run `.\run.ps1 -Mode disk -Admin` / `win-opt-agent.exe disk`) to scan 27 cache categories, top space-consuming folders, stale installers (>30d), exact SHA-256 duplicate files, CompactOS, Storage Sense, and WinSxS, opening straight onto the **Disk Saver & Optimizer** tab.
    - **Read-Only Audit Only**: `.\run.ps1 -Mode audit`
    - **Dry-Run Simulation (Zero Changes)**: `.\run.ps1 -Mode optimize -DryRun`
    - **Terminal CLI UI instead of Browser**: `.\run.ps1 -UI cli`
@@ -53,18 +54,20 @@ A local, auditable diagnostic and performance optimization agent for **Windows 1
 win-opt-agent/
 ├── Build-Signed-Exe.bat         # Double-click builder: creates & locally signs dist\win-opt-agent.exe
 ├── build_exe.ps1                # PyInstaller + local Authenticode code signing script
+├── Start-Disk-Saver.bat         # Double-click launcher for dedicated Disk Space Saver & Optimizer
 ├── Start-Optimizer.bat          # Double-click launcher (Standard User)
 ├── Start-Optimizer-Admin.bat    # Double-click launcher (Administrator UAC)
 ├── run.ps1                      # PowerShell bootstrapper (.venv + .env + CLI)
 ├── WINDOWS_GUIDE.md             # Zero-jargon step-by-step Windows & Bitdefender Idiot's Guide
 ├── src/win_opt_agent/
-│   ├── cli.py                   # CLI & frozen .exe entry point (auto-loads .env)
+│   ├── cli.py                   # CLI & frozen .exe entry point (optimize | disk | audit | rollback)
 │   ├── models.py                # Pydantic telemetry, proposal & manifest schemas
 │   ├── safety.py                # Immutable SafetyPolicy firewall
 │   ├── collectors/
 │   │   ├── native_win.py        # Native Win32/winreg/psutil/OS-binary backend (zero ExecutionPolicy Bypass)
-│   │   ├── disk_scanner.py      # Pure-Python cache scanner, relocated Downloads resolver & cleaner
-│   │   └── telemetry.py         # Collector orchestrator
+│   │   ├── disk_scanner.py      # Pure-Python 27-target cache scanner, relocated Downloads resolver & cleaner
+│   │   ├── storage_analyzer.py  # Top folder breakdown, stale installers, SHA-256 duplicates & Recycle Bin mover
+│   │   └── telemetry.py         # Collector orchestrator (full & fast disk-only modes)
 │   ├── agent/
 │   │   ├── analyzer.py          # Offline deterministic rule engine + aggressive advisories
 │   │   ├── gemini_advisor.py    # PII-sanitized Gemini REST advisor + offline fallback

@@ -57,14 +57,20 @@ class OptimizationOrchestrator:
         *,
         use_gemini: bool = True,
         open_report: bool = False,
+        disk_only: bool = False,
     ) -> tuple[AnalysisResult, Path]:
         """Run a 100% read-only audit and save snapshot.json, analysis.json, and report.html."""
-        self.console.print("[bold cyan]Phase 1/2: Collecting read-only Windows diagnostics...[/bold cyan]")
+        label = "deep disk space & optimization diagnostics" if disk_only else "read-only Windows diagnostics"
+        self.console.print(f"[bold cyan]Phase 1/2: Collecting {label}...[/bold cyan]")
 
-        def on_probe(idx: int, total: int, label: str) -> None:
-            self.console.print(f"  [{idx}/{total}] {label}...")
+        def on_probe(idx: int, total: int, label_txt: str) -> None:
+            self.console.print(f"  [{idx}/{total}] {label_txt}...")
 
-        snapshot = self.collector.collect_all(progress_cb=on_probe)
+        snapshot = (
+            self.collector.collect_disk_only(progress_cb=on_probe)
+            if disk_only
+            else self.collector.collect_all(progress_cb=on_probe)
+        )
 
         self.console.print("[bold cyan]Phase 2/2: Analyzing findings (Offline Rules + Gemini)...[/bold cyan]")
         analysis = self.analyzer.analyze(snapshot, sessions_root=self.sessions_root)
@@ -82,7 +88,12 @@ class OptimizationOrchestrator:
 
         report_path = session_dir / "report.html"
         report_path.write_text(
-            render_report_html(analysis, interactive=False), encoding="utf-8"
+            render_report_html(
+                analysis,
+                interactive=False,
+                default_tab="disk" if disk_only else "actions",
+            ),
+            encoding="utf-8",
         )
 
         self.console.print(
@@ -118,10 +129,13 @@ class OptimizationOrchestrator:
         dry_run: bool = False,
         use_gemini: bool = True,
         open_browser: bool = True,
+        disk_only: bool = False,
         input_fn: Callable[[str], str] | None = None,
     ) -> tuple[AnalysisResult, DeltaReport | None, Path]:
         """Run full Observe -> Analyze -> HITL Review -> Checkpoint -> Execute -> Verify workflow."""
-        analysis, session_dir = self.run_audit(use_gemini=use_gemini, open_report=False)
+        analysis, session_dir = self.run_audit(
+            use_gemini=use_gemini, open_report=False, disk_only=disk_only
+        )
 
         delta_report: DeltaReport | None = None
 
@@ -135,6 +149,7 @@ class OptimizationOrchestrator:
                 analysis,
                 on_execute,
                 dry_run=dry_run,
+                default_tab="disk" if disk_only else "actions",
             )
             url = server.start(open_browser=open_browser)
             self.console.print(

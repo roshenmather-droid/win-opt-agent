@@ -106,24 +106,62 @@ PROTECTED_SERVICES: frozenset[str] = frozenset(
     }
 )
 
-# Whitelisted disk cleanup targets supported by clean_disk_target.ps1.
+# Whitelisted disk cleanup targets supported natively in Python or via safe OS binaries.
 ALLOWED_DISK_TARGETS: frozenset[str] = frozenset(
     {
+        # Windows system & OS caches
         "user_temp",
         "windows_temp",
         "windows_update_cache",
         "delivery_optimization",
+        "windows_upgrade_logs",
         "wer_reports",
         "crash_dumps",
+        "thumbnail_cache",
+        "directx_shader_cache",
+        "defender_scan_logs",
         "recycle_bin",
+        "winsxs_safe",
+        # Browser caches (cache-only; never cookies/passwords/history)
         "chrome_cache",
         "edge_cache",
         "firefox_cache",
+        "brave_cache",
+        # Desktop app & gaming caches
+        "teams_cache",
+        "discord_cache",
+        "spotify_cache",
+        "steam_http_cache",
+        # Developer & package caches
         "pip_cache",
         "npm_cache",
         "nuget_cache",
-        "winsxs_safe",
+        "yarn_pnpm_cache",
+        "gradle_maven_cache",
+        "cargo_cache",
+        "vscode_cache",
     }
+)
+
+# Protected system directories that RECYCLE_FILES must NEVER touch.
+RECYCLE_FORBIDDEN_DIRS = (
+    "\\windows\\",
+    "\\program files",
+    "\\programdata\\",
+    "\\system volume information",
+    "\\$recycle.bin",
+    "\\appdata\\",
+    "/etc/",
+    "/usr/",
+    "/bin/",
+    "/sbin/",
+    "/lib/",
+    "..",
+)
+
+# Critical system/binary extensions that RECYCLE_FILES must NEVER touch.
+RECYCLE_FORBIDDEN_EXTS: frozenset[str] = frozenset(
+    {".sys", ".dll", ".drv", ".efi", ".reg", ".lnk", ".ini", ".dat", ".db", ".sqlite", ".mui"}
 )
 
 # Protected system apps that must NEVER be proposed for uninstallation.
@@ -231,6 +269,47 @@ class SafetyPolicy:
                     allowed=False,
                     reason=f"Invalid drive letter '{drive}'.",
                 )
+
+        elif atype == ActionType.RECYCLE_FILES:
+            paths = params.get("paths")
+            if not isinstance(paths, list) or not paths or len(paths) > 50:
+                return PolicyVerdict(
+                    allowed=False,
+                    reason="RECYCLE_FILES requires a non-empty list of up to 50 file paths.",
+                )
+            for raw_p in paths:
+                p_str = str(raw_p).strip()
+                norm_win = p_str.replace("/", "\\").lower()
+                # Reject drive roots (e.g. C:\ or /) and relative/traversal paths
+                if len(p_str) <= 3 or re.fullmatch(r"[a-z]:\\?", norm_win):
+                    return PolicyVerdict(
+                        allowed=False,
+                        reason=f"Refusing to recycle root or invalid path '{p_str}'.",
+                    )
+                if any(frag in norm_win or frag in p_str.lower() for frag in RECYCLE_FORBIDDEN_DIRS):
+                    return PolicyVerdict(
+                        allowed=False,
+                        reason=f"Refusing to recycle file in protected system directory: '{p_str}'.",
+                    )
+                dot_idx = p_str.rfind(".")
+                ext = p_str[dot_idx:].lower() if dot_idx != -1 else ""
+                if ext in RECYCLE_FORBIDDEN_EXTS:
+                    return PolicyVerdict(
+                        allowed=False,
+                        reason=f"Refusing to recycle protected system/binary extension '{ext}'.",
+                    )
+
+        elif atype == ActionType.ENABLE_COMPACT_OS:
+            mode = str(params.get("mode", "always")).strip().lower()
+            if mode != "always":
+                return PolicyVerdict(
+                    allowed=False,
+                    reason=f"Unsupported CompactOS mode '{mode}'.",
+                )
+
+        elif atype == ActionType.ENABLE_STORAGE_SENSE:
+            # Official HKCU Storage Sense enablement is always safe & reversible
+            pass
 
         elif atype == ActionType.STOP_PROCESS:
             proc_name = str(params.get("process_name", "")).strip().lower()

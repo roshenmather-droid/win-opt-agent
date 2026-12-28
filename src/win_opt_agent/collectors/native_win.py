@@ -31,6 +31,13 @@ from win_opt_agent.collectors.disk_scanner import (
     scan_large_downloads,
     scan_reclaimable_buckets,
 )
+from win_opt_agent.collectors.storage_analyzer import (
+    measure_windows_old_gb,
+    scan_exact_duplicates,
+    scan_stale_installers,
+    scan_top_folders,
+    send_files_to_recycle_bin,
+)
 from win_opt_agent.models import (
     AppTelemetry,
     DiskTelemetry,
@@ -436,16 +443,80 @@ def collect_disk_native(warnings: list[str]) -> DiskTelemetry:
                 winsxs_mb = round(val * 1024, 1) if m.group(2).upper() == "GB" else round(val, 1)
 
     large_files = scan_large_downloads()
+    top_folders = scan_top_folders()
+    stale_installers = scan_stale_installers()
+    duplicate_groups = scan_exact_duplicates()
+    windows_old_gb = measure_windows_old_gb() if sys.platform == "win32" else 0.0
 
     return DiskTelemetry(
         volumes=volumes,
         trim_enabled=trim_enabled,
+        compact_os_enabled=_query_compact_os_status(),
+        storage_sense_enabled=_query_storage_sense_enabled(),
         hiberfil_size_gb=hiber_gb,
+        windows_old_size_gb=windows_old_gb,
+        shadow_storage_gb=_query_shadow_storage_gb(),
         winsxs_reclaimable_mb=winsxs_mb,
         winsxs_cleanup_recommended=winsxs_rec,
         reclaimable_buckets=buckets,
         large_files=large_files,
+        top_folders=top_folders,
+        stale_installers=stale_installers,
+        duplicate_groups=duplicate_groups,
     )
+
+
+def _query_compact_os_status() -> bool | None:
+    """Query whether Windows NTFS CompactOS compression is enabled via official compact.exe."""
+    if sys.platform != "win32":
+        return None
+    code, out, _ = _run_native_cmd(["compact.exe", "/CompactOS:query"], timeout=20)
+    if code != 0:
+        return None
+    low = out.lower()
+    if "not in the compact state" in low:
+        return False
+    if "in the compact state" in low:
+        return True
+    return None
+
+
+def _query_storage_sense_enabled() -> bool | None:
+    """Read HKCU Windows Storage Sense enabled flag via winreg."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import winreg  # type: ignore[import-not-found]
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\StorageSense\Parameters\StoragePolicy",
+        ) as k:
+            val, _ = winreg.QueryValueEx(k, "01")
+            return bool(int(val))
+    except OSError:
+        return False
+
+
+def _parse_vss_shadow_storage_gb(text: str) -> float | None:
+    """Parse `vssadmin list shadowstorage` used space into GB."""
+    matches = re.findall(r"Used Shadow Copy Storage space:\s*([\d\.]+)\s*(B|KB|MB|GB|TB)", text, re.IGNORECASE)
+    if not matches:
+        return None
+    total_gb = 0.0
+    unit_to_gb = {"B": 1 / (1024**3), "KB": 1 / (1024**2), "MB": 1 / 1024, "GB": 1.0, "TB": 1024.0}
+    for num, unit in matches:
+        total_gb += float(num) * unit_to_gb.get(unit.upper(), 0.0)
+    return round(total_gb, 2)
+
+
+def _query_shadow_storage_gb() -> float | None:
+    if sys.platform != "win32" or not is_windows_admin():
+        return None
+    code, out, _ = _run_native_cmd(["vssadmin.exe", "list", "shadowstorage"], timeout=20)
+    if code == 0 and out.strip():
+        return _parse_vss_shadow_storage_gb(out)
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -913,6 +984,42 @@ def execute_native_action(action_type: str, params: dict[str, Any]) -> tuple[boo
             f"Completed {op} optimization on drive {drive}:\\." if code == 0 else (err or out),
             "# Volume optimization does not alter user files.",
         )
+
+    if action_type == "recycle_files":
+        paths = [str(p) for p in params.get("paths", [])]
+        ok, msg = send_files_to_recycle_bin(paths)
+        return (
+            ok,
+            msg,
+            "# Open Windows Recycle Bin to restore any recycled file(s) with one click.",
+        )
+
+    if action_type == "enable_compact_os":
+        code, out, err = _run_native_cmd(["compact.exe", "/CompactOS:always"], timeout=900)
+        return (
+            code == 0,
+            "Enabled Windows CompactOS NTFS compression on system binaries." if code == 0 else (err or out),
+            "compact.exe /CompactOS:never",
+        )
+
+    if action_type == "enable_storage_sense" and sys.platform == "win32":
+        import winreg  # type: ignore[import-not-found]
+
+        subkey = r"Software\Microsoft\Windows\CurrentVersion\StorageSense\Parameters\StoragePolicy"
+        recycle_days = int(params.get("recycle_days", 30))
+        try:
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, subkey) as k:
+                winreg.SetValueEx(k, "01", 0, winreg.REG_DWORD, 1)  # Enable Storage Sense
+                winreg.SetValueEx(k, "04", 0, winreg.REG_DWORD, 1)  # Clean temporary files
+                winreg.SetValueEx(k, "08", 0, winreg.REG_DWORD, 1)  # Clean Recycle Bin automatically
+                winreg.SetValueEx(k, "256", 0, winreg.REG_DWORD, recycle_days)  # 30-day threshold
+            return (
+                True,
+                f"Enabled Windows Storage Sense (auto temp cleanup & {recycle_days}-day Recycle Bin hygiene).",
+                r"Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\StorageSense\Parameters\StoragePolicy' -Name '01' -Value 0",
+            )
+        except OSError as exc:
+            return False, f"Failed to enable Storage Sense: {exc}", ""
 
     if action_type == "stop_process":
         proc_name = str(params["process_name"]).strip()

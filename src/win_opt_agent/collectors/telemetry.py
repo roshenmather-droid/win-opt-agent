@@ -182,6 +182,25 @@ class WindowsTelemetryCollector:
             probe_warnings=warnings,
         )
 
+    def collect_disk_only(self, progress_cb: Any | None = None) -> SystemSnapshot:
+        """Fast deep storage-only scan (skips slow driver/service/app probes)."""
+        warnings: list[str] = []
+        steps = [
+            ("system", "Inspecting Windows OS & drive configuration", self.collect_system_info),
+            ("disk", "Running deep disk space, cache, folder, stale installer & duplicate scan", self.collect_disk),
+        ]
+        results: dict[str, Any] = {}
+        for idx, (key, label, fn) in enumerate(steps, start=1):
+            if progress_cb:
+                progress_cb(idx, len(steps), label)
+            results[key] = fn(warnings)
+
+        return SystemSnapshot(
+            system=results["system"],
+            disk=results["disk"],
+            probe_warnings=warnings,
+        )
+
     def collect_quick_metrics(self) -> tuple[MemoryTelemetry, DiskTelemetry]:
         """Lightweight post-execution re-probe for Before/After comparison."""
         warnings: list[str] = []

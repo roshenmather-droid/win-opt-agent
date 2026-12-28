@@ -438,15 +438,14 @@ class DeterministicAnalyzer:
                     )
                 )
 
-        # Reclaimable disk cache buckets (>= 50 MB)
+        # Reclaimable disk cache buckets (>= 20 MB)
         total_reclaimable_mb = 0.0
+        medium_risk_buckets = {"recycle_bin", "gradle_maven_cache", "nuget_cache"}
         for bucket in disk.reclaimable_buckets:
-            if bucket.size_mb < 50.0:
+            if bucket.size_mb < 20.0:
                 continue
             total_reclaimable_mb += bucket.size_mb
-            risk = RiskLevel.LOW
-            if bucket.target_id in {"recycle_bin", "windows_update_cache"}:
-                risk = RiskLevel.MEDIUM if bucket.target_id == "recycle_bin" else RiskLevel.LOW
+            risk = RiskLevel.MEDIUM if bucket.target_id in medium_risk_buckets else RiskLevel.LOW
             is_python_target = bucket.target_id not in {
                 "windows_update_cache",
                 "delivery_optimization",
@@ -456,7 +455,7 @@ class DeterministicAnalyzer:
             cmd_preview = (
                 f"python:clean_disk_target('{bucket.target_id}') # {bucket.path}"
                 if is_python_target
-                else f"clean_disk_target.ps1 -TargetId '{bucket.target_id}'"
+                else f"native:clean_disk_target('{bucket.target_id}')"
             )
             proposals.append(
                 ActionProposal(
@@ -473,7 +472,7 @@ class DeterministicAnalyzer:
                     estimated_disk_mb=round(bucket.size_mb, 1),
                     impact_summary=f"~{bucket.size_mb / 1024:.2f} GB freed" if bucket.size_mb >= 1024 else f"~{bucket.size_mb:.0f} MB freed",
                     requires_admin=bucket.requires_admin,
-                    parameters={"target_id": bucket.target_id},
+                    parameters={"target_id": bucket.target_id, "bucket_group": bucket.bucket_group},
                     command_preview=cmd_preview,
                     rollback_preview="Non-destructive cache cleanup; applications regenerate caches automatically.",
                 )
@@ -487,7 +486,7 @@ class DeterministicAnalyzer:
                     category=Category.DISK,
                     severity=Severity.WARNING,
                     title=f"{total_reclaimable_mb / 1024:.2f} GB of temporary & cache files can be safely cleaned",
-                    summary="Accumulated temp files, Windows Update payloads, and app caches are taking up significant disk space.",
+                    summary="Accumulated temp files, Windows Update payloads, GPU shaders, browser caches, and app caches are taking up significant disk space.",
                     evidence={"total_reclaimable_mb": round(total_reclaimable_mb, 1)},
                 )
             )
@@ -508,8 +507,158 @@ class DeterministicAnalyzer:
                     impact_summary=f"~{est:.0f} MB system disk freed",
                     requires_admin=True,
                     parameters={"target_id": "winsxs_safe"},
-                    command_preview="clean_disk_target.ps1 -TargetId 'winsxs_safe'",
+                    command_preview="dism.exe /Online /Cleanup-Image /StartComponentCleanup",
                     rollback_preview="Superseded Windows components are cleaned; installed updates remain uninstallable.",
+                )
+            )
+
+        # Windows Storage Sense (auto-maintains temp & Recycle Bin hygiene)
+        if disk.storage_sense_enabled is False:
+            proposals.append(
+                ActionProposal(
+                    id="disk_enable_storage_sense",
+                    category=Category.DISK,
+                    action_type=ActionType.ENABLE_STORAGE_SENSE,
+                    title="Enable Windows Storage Sense (Automatic Temp Cleanup)",
+                    description="Turns on Microsoft's built-in Storage Sense to automatically clean old temporary files and 30+ day Recycle Bin items in the background.",
+                    rationale="Prevents temporary files and caches from piling back up after this cleanup.",
+                    risk_level=RiskLevel.LOW,
+                    impact_summary="Keeps disk space clean automatically",
+                    requires_admin=False,
+                    parameters={"recycle_days": 30},
+                    command_preview="winreg:HKCU\\...\\StorageSense\\StoragePolicy (01=1, 04=1, 08=1, 256=30)",
+                    rollback_preview="Settings -> System -> Storage -> Storage Sense -> Off",
+                )
+            )
+
+        # Windows CompactOS NTFS compression (official MS feature, offered when primary drive is tight)
+        primary_vol = disk.volumes[0] if disk.volumes else None
+        if (
+            disk.compact_os_enabled is False
+            and primary_vol is not None
+            and (primary_vol.free_percent < 30 or primary_vol.free_gb < 100)
+        ):
+            proposals.append(
+                ActionProposal(
+                    id="disk_enable_compact_os",
+                    category=Category.DISK,
+                    action_type=ActionType.ENABLE_COMPACT_OS,
+                    title="Enable Windows CompactOS System Compression (~1.5–3.5 GB saved)",
+                    description="Uses Microsoft's built-in CompactOS NTFS compression on core Windows system binaries without affecting user files.",
+                    rationale="Official Windows space-saving feature ideal for SSDs with tight free space; transparent to apps and fully reversible.",
+                    risk_level=RiskLevel.MEDIUM,
+                    estimated_disk_mb=2048.0,
+                    impact_summary="~1.5–3.5 GB saved on C: · Reversible",
+                    requires_admin=True,
+                    parameters={"mode": "always"},
+                    command_preview="compact.exe /CompactOS:always",
+                    rollback_preview="compact.exe /CompactOS:never",
+                )
+            )
+
+        # Stale Installers (>30 days, >=25 MB in Downloads / Desktop) -> Reversible Recycle Bin
+        if disk.stale_installers:
+            stale_total_mb = sum(s.size_mb for s in disk.stale_installers)
+            findings.append(
+                Finding(
+                    id="disk_stale_installers",
+                    category=Category.DISK,
+                    severity=Severity.INFO if stale_total_mb < 1024 else Severity.WARNING,
+                    title=f"{len(disk.stale_installers)} stale installer(s)/archive(s) (>30 days old, {stale_total_mb / 1024:.2f} GB)",
+                    summary="Old .exe, .msi, .iso, and archive files sitting in Downloads/Desktop can be safely moved to the Recycle Bin from the Disk Saver tab.",
+                    evidence={"count": len(disk.stale_installers), "total_mb": round(stale_total_mb, 1)},
+                )
+            )
+            for idx, inst in enumerate(disk.stale_installers[:10]):
+                proposals.append(
+                    ActionProposal(
+                        id=f"disk_recycle_installer_{idx}",
+                        category=Category.DISK,
+                        action_type=ActionType.RECYCLE_FILES,
+                        title=f"Recycle stale file: {inst.name} ({inst.size_mb:.0f} MB, {inst.age_days}d old)",
+                        description=f"Moves '{inst.path}' to the Windows Recycle Bin (NOT permanently deleted—can be restored anytime).",
+                        rationale=f"Old {inst.extension} installer/archive untouched for {inst.age_days} days.",
+                        risk_level=RiskLevel.MEDIUM,
+                        estimated_disk_mb=round(inst.size_mb, 1),
+                        impact_summary=f"~{inst.size_mb:.0f} MB reclaimed (via Recycle Bin)",
+                        requires_admin=False,
+                        parameters={"paths": [inst.path], "kind": "stale_installer"},
+                        command_preview=f"Win32 SHFileOperationW(RecycleBin) -> '{inst.path}'",
+                        rollback_preview="Open Windows Recycle Bin -> right-click file -> Restore.",
+                    )
+                )
+
+        # Exact SHA-256 Duplicate File Groups -> Reversible Recycle Bin (keeps original!)
+        if disk.duplicate_groups:
+            dup_total_mb = sum(g.reclaimable_mb for g in disk.duplicate_groups)
+            findings.append(
+                Finding(
+                    id="disk_exact_duplicates",
+                    category=Category.DISK,
+                    severity=Severity.INFO if dup_total_mb < 500 else Severity.WARNING,
+                    title=f"{len(disk.duplicate_groups)} exact duplicate file group(s) found ({dup_total_mb / 1024:.2f} GB reclaimable)",
+                    summary="SHA-256 byte-for-byte identical copies were detected in your user folders. Review each group in Disk Saver to move redundant copies safely to the Recycle Bin.",
+                    evidence={"groups": len(disk.duplicate_groups), "reclaimable_mb": round(dup_total_mb, 1)},
+                )
+            )
+            for idx, grp in enumerate(disk.duplicate_groups[:10]):
+                dup_count = len(grp.duplicate_paths)
+                sample_dup = grp.duplicate_paths[0] if grp.duplicate_paths else ""
+                proposals.append(
+                    ActionProposal(
+                        id=f"disk_recycle_dup_{idx}",
+                        category=Category.DISK,
+                        action_type=ActionType.RECYCLE_FILES,
+                        title=f"Recycle {dup_count} exact duplicate(s) ({grp.reclaimable_mb:.0f} MB · SHA256:{grp.sha256[:8]})",
+                        description=(
+                            f"KEEPS original: {grp.keep_path}. "
+                            f"Moves {dup_count} byte-identical copy(ies) (e.g. {sample_dup}) to the Windows Recycle Bin."
+                        ),
+                        rationale="Verified 100% identical via full SHA-256 hash; original file stays untouched and copies go to Recycle Bin.",
+                        risk_level=RiskLevel.MEDIUM,
+                        estimated_disk_mb=round(grp.reclaimable_mb, 1),
+                        impact_summary=f"~{grp.reclaimable_mb:.0f} MB saved (keeps original)",
+                        requires_admin=False,
+                        parameters={
+                            "paths": list(grp.duplicate_paths),
+                            "keep_path": grp.keep_path,
+                            "kind": "duplicate_files",
+                        },
+                        command_preview=f"Win32 SHFileOperationW(RecycleBin) -> {dup_count} duplicate file(s)",
+                        rollback_preview="Open Windows Recycle Bin -> select recycled copy -> Restore.",
+                    )
+                )
+
+        # C:\Windows.old leftover detection (read-only informational finding)
+        if disk.windows_old_size_gb >= 1.0:
+            penalty += 5
+            findings.append(
+                Finding(
+                    id="disk_windows_old",
+                    category=Category.DISK,
+                    severity=Severity.WARNING,
+                    title=f"Previous Windows installation (C:\\Windows.old) is using {disk.windows_old_size_gb:.1f} GB",
+                    summary=(
+                        "Left over from a recent Windows feature upgrade. If your PC has been running smoothly and you don't need to roll back "
+                        "to the previous Windows version, reclaim it safely via Settings -> System -> Storage -> Temporary files -> Previous Windows installation(s)."
+                    ),
+                    evidence={"windows_old_size_gb": disk.windows_old_size_gb},
+                )
+            )
+
+        # Shadow Copies / System Restore storage notice
+        if disk.shadow_storage_gb is not None and disk.shadow_storage_gb >= 15.0:
+            findings.append(
+                Finding(
+                    id="disk_shadow_storage",
+                    category=Category.DISK,
+                    severity=Severity.INFO,
+                    title=f"Windows System Restore / Shadow Copies using {disk.shadow_storage_gb:.1f} GB",
+                    summary=(
+                        "System Protection snapshots are using significant space. You can adjust the max allocation slider safely under "
+                        "Start -> 'Create a restore point' -> Configure -> Max Usage (typically 3–5% is plenty)."
+                    ),
+                    evidence={"shadow_storage_gb": disk.shadow_storage_gb},
                 )
             )
 

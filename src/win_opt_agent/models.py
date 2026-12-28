@@ -45,6 +45,9 @@ class ApprovalStatus(str, Enum):
 class ActionType(str, Enum):
     CLEAN_DISK_TARGET = "clean_disk_target"
     OPTIMIZE_VOLUME = "optimize_volume"
+    RECYCLE_FILES = "recycle_files"
+    ENABLE_STORAGE_SENSE = "enable_storage_sense"
+    ENABLE_COMPACT_OS = "enable_compact_os"
     STOP_PROCESS = "stop_process"
     DISABLE_STARTUP = "disable_startup"
     SET_SERVICE_MANUAL = "set_service_manual"
@@ -114,6 +117,7 @@ class ReclaimableBucket(BaseModel):
     file_count: int = 0
     requires_admin: bool = False
     description: str = ""
+    bucket_group: str = "system"  # system | browser | apps | developer
 
 
 class LargeFileEntry(BaseModel):
@@ -122,14 +126,47 @@ class LargeFileEntry(BaseModel):
     last_modified: str = ""
 
 
+class FolderUsageEntry(BaseModel):
+    path: str
+    label: str
+    size_mb: float = 0.0
+    file_count: int = 0
+    drive_letter: str = "C"
+    category: str = "user"  # user | system | apps
+
+
+class StaleInstallerEntry(BaseModel):
+    path: str
+    name: str
+    size_mb: float
+    age_days: int
+    last_modified: str = ""
+    extension: str = ""
+
+
+class DuplicateFileGroup(BaseModel):
+    sha256: str
+    size_mb: float
+    keep_path: str
+    duplicate_paths: list[str] = Field(default_factory=list)
+    reclaimable_mb: float = 0.0
+
+
 class DiskTelemetry(BaseModel):
     volumes: list[VolumeInfo] = Field(default_factory=list)
     trim_enabled: bool | None = None
+    compact_os_enabled: bool | None = None
+    storage_sense_enabled: bool | None = None
     hiberfil_size_gb: float = 0.0
+    windows_old_size_gb: float = 0.0
+    shadow_storage_gb: float | None = None
     winsxs_reclaimable_mb: float | None = None
     winsxs_cleanup_recommended: bool = False
     reclaimable_buckets: list[ReclaimableBucket] = Field(default_factory=list)
     large_files: list[LargeFileEntry] = Field(default_factory=list)
+    top_folders: list[FolderUsageEntry] = Field(default_factory=list)
+    stale_installers: list[StaleInstallerEntry] = Field(default_factory=list)
+    duplicate_groups: list[DuplicateFileGroup] = Field(default_factory=list)
 
 
 class DriverEntry(BaseModel):

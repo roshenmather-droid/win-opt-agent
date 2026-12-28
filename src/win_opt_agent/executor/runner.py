@@ -307,6 +307,16 @@ class ControlledExecutor:
                 {"DriveLetter": p["drive_letter"], "Operation": p.get("operation", "ReTrim")},
                 600,
             )
+        if atype == ActionType.RECYCLE_FILES:
+            return (
+                "actions/recycle_files.ps1",
+                {"Paths": ",".join(str(x) for x in p.get("paths", []))},
+                120,
+            )
+        if atype == ActionType.ENABLE_STORAGE_SENSE:
+            return "actions/enable_storage_sense.ps1", {}, 60
+        if atype == ActionType.ENABLE_COMPACT_OS:
+            return "actions/enable_compact_os.ps1", {"Mode": p.get("mode", "always")}, 900
         if atype == ActionType.STOP_PROCESS:
             return "actions/stop_process.ps1", {"ProcessName": p["process_name"]}, 60
         if atype == ActionType.DISABLE_STARTUP:

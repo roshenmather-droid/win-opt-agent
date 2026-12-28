@@ -24,11 +24,13 @@ def render_report_html(
     dry_run: bool = False,
     session_token: str = "",
     delta_report: DeltaReport | None = None,
+    default_tab: str = "actions",
 ) -> str:
     """Render a clean, zero-dependency HTML report (static or interactive local HITL app)."""
     payload = {
         "interactive": interactive,
         "dry_run": dry_run,
+        "default_tab": default_tab,
         "session_token": session_token if interactive else "",
         "analysis": analysis.model_dump(mode="json"),
         "delta_report": delta_report.model_dump(mode="json") if delta_report else None,
@@ -452,6 +454,68 @@ def render_report_html(
     padding: 18px;
     margin-bottom: 20px;
   }}
+  .tab-btn.disk-tab.active {{
+    background: #0f766e;
+    border-color: #2dd4bf;
+  }}
+  .disk-section {{
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 18px;
+    margin-bottom: 16px;
+  }}
+  .disk-section h3 {{
+    margin: 0 0 12px 0;
+    font-size: 1rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }}
+  .drive-grid {{
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+    gap: 14px;
+    margin-bottom: 16px;
+  }}
+  .drive-card {{
+    background: rgba(15, 23, 42, 0.55);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px;
+  }}
+  .bar-track {{
+    width: 100%;
+    height: 10px;
+    background: #0f172a;
+    border-radius: 999px;
+    overflow: hidden;
+    margin: 8px 0;
+    border: 1px solid var(--border);
+  }}
+  .bar-fill {{
+    height: 100%;
+    border-radius: 999px;
+    transition: width 0.25s;
+  }}
+  .folder-row {{
+    margin-bottom: 10px;
+  }}
+  .folder-row-head {{
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.86rem;
+    gap: 12px;
+  }}
+  .folder-row-path {{
+    font-size: 0.76rem;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }}
 </style>
 </head>
 <body>
@@ -478,6 +542,7 @@ def render_report_html(
 
   <div class="tabs">
     <button class="tab-btn active" data-tab="actions" id="tab-actions">Recommended Actions</button>
+    <button class="tab-btn disk-tab" data-tab="disk" id="tab-disk">Disk Saver &amp; Optimizer</button>
     <button class="tab-btn" data-tab="findings" id="tab-findings">Diagnostic Findings</button>
     <button class="tab-btn advisory-tab" data-tab="advisories" id="tab-advisories">Aggressive Tweaks (Advisory Only)</button>
   </div>
@@ -494,7 +559,12 @@ def render_report_html(
     <div class="card-list" id="actions-list"></div>
   </section>
 
-  <!-- TAB 2: FINDINGS -->
+  <!-- TAB 2: DISK SAVER & OPTIMIZER -->
+  <section id="panel-disk" class="hidden">
+    <div id="disk-saver-root"></div>
+  </section>
+
+  <!-- TAB 3: FINDINGS -->
   <section id="panel-findings" class="hidden">
     <div class="card-list" id="findings-list"></div>
   </section>
@@ -635,20 +705,24 @@ def render_report_html(
   `;
 
   // Tab Counts
+  const diskProposals = analysis.proposals.filter(p => p.category === "disk");
+  const diskTotalMb = diskProposals.reduce((a, p) => a + (p.estimated_disk_mb || 0), 0);
+  const diskLabelAmt = diskTotalMb >= 1024 ? `${{(diskTotalMb / 1024).toFixed(2)}} GB` : `${{Math.round(diskTotalMb)}} MB`;
   document.getElementById("tab-actions").textContent = `Recommended Actions (${{analysis.proposals.length}})`;
+  document.getElementById("tab-disk").textContent = `Disk Saver & Optimizer (${{diskLabelAmt}})`;
   document.getElementById("tab-findings").textContent = `Diagnostic Findings (${{analysis.findings.length}})`;
   document.getElementById("tab-advisories").textContent = `Aggressive Tweaks · Advisory Only (${{analysis.advisory_tweaks.length}})`;
 
+  function activateTab(tab) {{
+    document.querySelectorAll(".tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
+    ["actions", "disk", "findings", "advisories"].forEach(t => {{
+      document.getElementById("panel-" + t).classList.toggle("hidden", t !== tab);
+    }});
+  }}
+
   // Tab switching
   document.querySelectorAll(".tab-btn").forEach(btn => {{
-    btn.addEventListener("click", () => {{
-      document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
-      btn.classList.add("active");
-      const tab = btn.dataset.tab;
-      ["actions", "findings", "advisories"].forEach(t => {{
-        document.getElementById("panel-" + t).classList.toggle("hidden", t !== tab);
-      }});
-    }});
+    btn.addEventListener("click", () => activateTab(btn.dataset.tab));
   }});
 
   // Category filters
@@ -723,16 +797,196 @@ def render_report_html(
     }}).join("");
 
     if (interactive) {{
-      document.querySelectorAll(".action-chk").forEach(chk => {{
+      list.querySelectorAll(".action-chk").forEach(chk => {{
         chk.addEventListener("change", (e) => {{
           const id = e.target.dataset.id;
           if (e.target.checked) selectedIds.add(id);
           else selectedIds.delete(id);
-          const card = document.querySelector(`[data-card="${{CSS.escape(id)}}"]`);
-          if (card) card.classList.toggle("selected", e.target.checked);
+          renderActions();
+          renderDiskSaver();
           updateStickyBar();
         }});
       }});
+    }}
+  }}
+
+  function fmtSize(mb) {{
+    if (mb >= 1024) return `${{(mb / 1024).toFixed(2)}} GB`;
+    return `${{Math.round(mb)}} MB`;
+  }}
+
+  function renderDiskActionCard(p) {{
+    const isDone = completedIds.has(p.id);
+    const isSel = !isDone && selectedIds.has(p.id);
+    const adminWarn = p.requires_admin && !snap.system.is_admin
+      ? '<span class="badge amber">Needs Administrator</span>'
+      : (p.requires_admin ? '<span class="badge">Admin</span>' : '');
+    const doneBadge = isDone ? '<span class="badge green">COMPLETED</span>' : '';
+    const checkbox = interactive
+      ? `<input type="checkbox" class="disk-chk" data-id="${{esc(p.id)}}" ${{isSel ? "checked" : ""}} ${{isDone ? "disabled" : ""}} />`
+      : '';
+    return `
+      <div class="action-card ${{isSel ? "selected" : ""}}" style="${{isDone ? "opacity:0.65;border-color:var(--green);" : ""}}">
+        ${{checkbox}}
+        <div class="card-body">
+          <div class="card-title-row">
+            <span class="card-title">${{esc(p.title)}}</span>
+            ${{doneBadge}}
+            ${{riskBadge(p.risk_level)}}
+            ${{p.impact_summary ? `<span class="badge blue">${{esc(p.impact_summary)}}</span>` : ""}}
+            ${{adminWarn}}
+          </div>
+          <p class="card-desc">${{esc(p.description)}}</p>
+          <p class="card-rationale"><strong>Why:</strong> ${{esc(p.rationale)}}</p>
+          <details class="inspect">
+            <summary>Inspect Exact Action &amp; Rollback</summary>
+            <pre class="code">Action:   ${{esc(p.command_preview)}}\nRollback: ${{esc(p.rollback_preview)}}</pre>
+          </details>
+        </div>
+      </div>
+    `;
+  }}
+
+  function renderDiskSaver() {{
+    const root = document.getElementById("disk-saver-root");
+    const disk = snap.disk || {{}};
+    const vols = disk.volumes || [];
+    const folders = disk.top_folders || [];
+
+    // 1. Drive Capacity & Storage Health Cards
+    const driveCardsHtml = vols.length ? vols.map(v => {{
+      const usedGb = Math.max(0, v.size_gb - v.free_gb);
+      const usedPct = v.size_gb > 0 ? Math.min(100, Math.round((usedGb / v.size_gb) * 100)) : 0;
+      const barColor = usedPct >= 88 ? "var(--red)" : (usedPct >= 75 ? "var(--amber)" : "var(--green)");
+      const optTxt = v.last_optimized_days != null ? `Optimized ${{v.last_optimized_days}}d ago` : "Optimization date unknown";
+      return `
+        <div class="drive-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong>Drive ${{esc(v.drive_letter)}}: ${{v.label ? "(" + esc(v.label) + ")" : ""}}</strong>
+            <span class="badge">${{esc(v.media_type)}} · ${{esc(v.file_system)}}</span>
+          </div>
+          <div class="bar-track"><div class="bar-fill" style="width:${{usedPct}}%;background:${{barColor}};"></div></div>
+          <div style="display:flex;justify-content:space-between;font-size:0.84rem;color:var(--muted);">
+            <span>${{usedGb.toFixed(1)}} GB used (${{usedPct}}%)</span>
+            <strong style="color:var(--text);">${{v.free_gb.toFixed(1)}} GB free / ${{v.size_gb.toFixed(0)}} GB</strong>
+          </div>
+          <div style="font-size:0.78rem;color:var(--muted);margin-top:6px;">
+            Health: ${{esc(v.health_status)}} · ${{optTxt}}${{v.wear_percent != null ? ` · Wear ${{v.wear_percent}}%` : ""}}
+          </div>
+        </div>
+      `;
+    }}).join("") : '<p style="color:var(--muted);">No fixed drives reported.</p>';
+
+    const statusBadges = [
+      disk.trim_enabled === true ? '<span class="badge green">SSD TRIM: Enabled</span>' : (disk.trim_enabled === false ? '<span class="badge red">SSD TRIM: Disabled</span>' : ''),
+      disk.storage_sense_enabled === true ? '<span class="badge green">Storage Sense: On</span>' : (disk.storage_sense_enabled === false ? '<span class="badge amber">Storage Sense: Off</span>' : ''),
+      disk.compact_os_enabled === true ? '<span class="badge green">CompactOS: Active</span>' : (disk.compact_os_enabled === false ? '<span class="badge">CompactOS: Off</span>' : ''),
+      disk.windows_old_size_gb >= 1 ? `<span class="badge amber">Windows.old: ${{disk.windows_old_size_gb.toFixed(1)}} GB</span>` : '',
+      disk.shadow_storage_gb != null ? `<span class="badge">System Restore Snapshots: ${{disk.shadow_storage_gb.toFixed(1)}} GB</span>` : '',
+    ].filter(Boolean).join(" ");
+
+    // 2. Folder Breakdown ("Where Did My Space Go?")
+    const maxFolderMb = folders.length ? Math.max(...folders.map(f => f.size_mb), 1) : 1;
+    const foldersHtml = folders.length ? folders.map(f => {{
+      const pct = Math.max(2, Math.round((f.size_mb / maxFolderMb) * 100));
+      const color = f.category === "system" ? "var(--purple)" : (f.category === "apps" ? "var(--amber)" : "var(--accent)");
+      return `
+        <div class="folder-row">
+          <div class="folder-row-head">
+            <span><strong>${{esc(f.label)}}</strong> <span style="color:var(--muted);">(${{f.file_count.toLocaleString()}} files)</span></span>
+            <strong>${{fmtSize(f.size_mb)}}</strong>
+          </div>
+          <div class="bar-track"><div class="bar-fill" style="width:${{pct}}%;background:${{color}};"></div></div>
+          <div class="folder-row-path">${{esc(f.path)}}</div>
+        </div>
+      `;
+    }}).join("") : '<p style="color:var(--muted);font-size:0.88rem;">Run on Windows to see your top space-consuming folders.</p>';
+
+    // 3. Group Disk Proposals
+    const dProps = analysis.proposals.filter(p => p.category === "disk");
+    const sysAndOpt = dProps.filter(p =>
+      p.action_type !== "recycle_files" &&
+      (!p.parameters.bucket_group || p.parameters.bucket_group === "system")
+    );
+    const browserApp = dProps.filter(p =>
+      p.action_type === "clean_disk_target" &&
+      (p.parameters.bucket_group === "browser" || p.parameters.bucket_group === "apps")
+    );
+    const devCaches = dProps.filter(p =>
+      p.action_type === "clean_disk_target" &&
+      p.parameters.bucket_group === "developer"
+    );
+    const staleProps = dProps.filter(p => p.action_type === "recycle_files" && p.parameters.kind === "stale_installer");
+    const dupProps = dProps.filter(p => p.action_type === "recycle_files" && p.parameters.kind === "duplicate_files");
+
+    function renderGroup(title, subtitle, arr) {{
+      if (!arr.length) return "";
+      const sumMb = arr.reduce((a, p) => a + (p.estimated_disk_mb || 0), 0);
+      return `
+        <div class="disk-section">
+          <h3>
+            <span>${{title}} (${{arr.length}})</span>
+            <span class="badge blue">${{sumMb > 0 ? "Est. " + fmtSize(sumMb) : "Optimization"}}</span>
+          </h3>
+          <p style="margin:0 0 12px 0;font-size:0.86rem;color:var(--muted);">${{subtitle}}</p>
+          <div class="card-list">${{arr.map(renderDiskActionCard).join("")}}</div>
+        </div>
+      `;
+    }}
+
+    const quickBtnHtml = interactive
+      ? `<button class="btn primary" id="btn-disk-select-safe">Select All Safe Disk Caches (Low Risk)</button>`
+      : "";
+
+    root.innerHTML = `
+      <div class="disk-section">
+        <h3>
+          <span>Drive Storage Overview &amp; Health</span>
+          ${{quickBtnHtml}}
+        </h3>
+        <div class="drive-grid">${{driveCardsHtml}}</div>
+        <div class="badges">${{statusBadges}}</div>
+      </div>
+
+      <div class="disk-section">
+        <h3>
+          <span>Where Did My Space Go? (Top Folders)</span>
+          <span class="badge">Read-Only Space Map</span>
+        </h3>
+        ${{foldersHtml}}
+      </div>
+
+      ${{renderGroup("Windows System Caches &amp; Storage Optimizations", "Safe Windows temporary files, Update cache, GPU shaders, WinSxS cleanup, CompactOS, Storage Sense, and SSD TRIM.", sysAndOpt)}}
+      ${{renderGroup("Browser, App &amp; Gaming Caches (Cache-Only)", "Temporary web/media caches for Chrome, Edge, Brave, Firefox, Teams, Discord, Spotify, and Steam. Never touches logins, bookmarks, or game saves.", browserApp)}}
+      ${{renderGroup("Developer &amp; Build Package Caches", "Package archives for pip, npm, Yarn/pnpm, NuGet, Gradle/Maven, Cargo, and VS Code. Tools re-download packages automatically when needed.", devCaches)}}
+      ${{renderGroup("Stale Installers &amp; Archives (&gt;30 Days Old)", "Forgotten .exe, .msi, .iso, and archive files in Downloads/Desktop. Selected files are moved safely to the Windows Recycle Bin (1-click restore).", staleProps)}}
+      ${{renderGroup("Exact Duplicate Files (SHA-256 Verified)", "100% byte-identical copies found across your folders. The original file stays untouched; redundant copies move safely to the Windows Recycle Bin.", dupProps)}}
+    `;
+
+    if (interactive) {{
+      root.querySelectorAll(".disk-chk").forEach(chk => {{
+        chk.addEventListener("change", (e) => {{
+          const id = e.target.dataset.id;
+          if (e.target.checked) selectedIds.add(id);
+          else selectedIds.delete(id);
+          renderActions();
+          renderDiskSaver();
+          updateStickyBar();
+        }});
+      }});
+      const safeBtn = document.getElementById("btn-disk-select-safe");
+      if (safeBtn) {{
+        safeBtn.addEventListener("click", () => {{
+          dProps.forEach(p => {{
+            if (!completedIds.has(p.id) && p.risk_level === "LOW" && (!p.requires_admin || snap.system.is_admin)) {{
+              selectedIds.add(p.id);
+            }}
+          }});
+          renderActions();
+          renderDiskSaver();
+          updateStickyBar();
+        }});
+      }}
     }}
   }}
 
@@ -837,11 +1091,13 @@ def render_report_html(
         }}
       }});
       renderActions();
+      renderDiskSaver();
       updateStickyBar();
     }});
     document.getElementById("btn-clear-all").addEventListener("click", () => {{
       selectedIds.clear();
       renderActions();
+      renderDiskSaver();
       updateStickyBar();
     }});
 
@@ -969,6 +1225,7 @@ def render_report_html(
                 }}
               }});
               renderActions();
+              renderDiskSaver();
               updateStickyBar();
               renderDeltaBanner(d);
               modalTitle.textContent = dryRun ? "Dry-Run Complete" : "Execution Complete";
@@ -1002,8 +1259,12 @@ def render_report_html(
 
   renderFilters();
   renderActions();
+  renderDiskSaver();
   renderFindings();
   renderAdvisories();
+  if (DATA.default_tab && ["actions", "disk", "findings", "advisories"].includes(DATA.default_tab)) {{
+    activateTab(DATA.default_tab);
+  }}
   if (DATA.delta_report) renderDeltaBanner(DATA.delta_report);
   if (interactive) updateStickyBar();
 }})();

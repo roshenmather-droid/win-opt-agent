@@ -20,7 +20,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet("optimize", "audit", "rollback")]
+    [ValidateSet("optimize", "disk", "audit", "rollback")]
     [string]$Mode = "optimize",
 
     [ValidateSet("web", "cli")]
@@ -129,7 +129,7 @@ if (Test-Path $EnvFile) {
 
 # Build CLI arguments
 $CliArgs = @("-m", "win_opt_agent.cli", $Mode)
-if ($Mode -eq "optimize") {
+if ($Mode -eq "optimize" -or $Mode -eq "disk") {
     $CliArgs += @("--ui", $UI)
     if ($DryRun) { $CliArgs += "--dry-run" }
     if ($NoGemini) { $CliArgs += "--no-gemini" }
